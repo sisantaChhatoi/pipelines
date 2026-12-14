@@ -44,6 +44,41 @@ func (s *DBTestSuite) SetupTest() {
 	}
 }
 
+// setPostgreSQLTestConfig points viper at the local PostgreSQL used by integration tests.
+func setPostgreSQLTestConfig() {
+	viper.Set("DBDriverName", "pgx")
+	viper.Set("DBConfig.PostgreSQLConfig.DBName", "mlpipeline")
+	// Using localhost to match MySQL behavior and port-forward default.
+	viper.Set("DBConfig.PostgreSQLConfig.Host", "localhost")
+	viper.Set("DBConfig.PostgreSQLConfig.User", "user")
+	viper.Set("DBConfig.PostgreSQLConfig.Password", "password")
+	// sslmode must be set explicitly (secure-by-default); the local PostgreSQL
+	// used by integration tests does not use TLS, so opt into "disable".
+	viper.Set("DBConfig.PostgreSQLConfig.ExtraParams", map[string]string{"sslmode": "disable"})
+}
+
+// useStaticCredentialProvider enables the static credential provider for the
+// rest of the test and resets it when the test finishes.
+func useStaticCredentialProvider(t *testing.T) {
+	t.Helper()
+	viper.Set(common.DBCredentialProviderEnabled, true)
+	viper.Set(common.DBCredentialProvider, dbcreds.StaticProviderName)
+	t.Cleanup(func() {
+		viper.Set(common.DBCredentialProviderEnabled, false)
+		viper.Set(common.DBCredentialProvider, "")
+	})
+}
+
+// assertDBClientInitialized initializes the DB client from viper and checks it
+// connected with the expected dialect.
+func assertDBClientInitialized(t *testing.T, dialectName string) {
+	t.Helper()
+	duration, _ := time.ParseDuration("1m")
+	db, dialect, _ := cm.InitDBClient(duration)
+	assert.NotNil(t, db)
+	assert.Equal(t, dialectName, dialect.Name())
+}
+
 // Test MySQL initializes correctly
 func (s *DBTestSuite) TestInitDBClient_MySQL() {
 	if *runPostgreSQLTests {
@@ -55,10 +90,7 @@ func (s *DBTestSuite) TestInitDBClient_MySQL() {
 	viper.Set("DBConfig.MySQLConfig.DBName", "mlpipeline")
 	// The default port-forwarding IP address that test uses is different compared to production
 	viper.Set("DBConfig.MySQLConfig.Host", "localhost")
-	duration, _ := time.ParseDuration("1m")
-	db, dialect, _ := cm.InitDBClient(duration)
-	assert.NotNil(t, db)
-	assert.Equal(t, "mysql", dialect.Name())
+	assertDBClientInitialized(t, "mysql")
 }
 
 // Test PostgreSQL initializes correctly
@@ -68,19 +100,8 @@ func (s *DBTestSuite) TestInitDBClient_PostgreSQL() {
 		return
 	}
 	t := s.T()
-	viper.Set("DBDriverName", "pgx")
-	viper.Set("DBConfig.PostgreSQLConfig.DBName", "mlpipeline")
-	// Using localhost to match MySQL behavior and port-forward default.
-	viper.Set("DBConfig.PostgreSQLConfig.Host", "localhost")
-	viper.Set("DBConfig.PostgreSQLConfig.User", "user")
-	viper.Set("DBConfig.PostgreSQLConfig.Password", "password")
-	// sslmode must be set explicitly (secure-by-default); the local PostgreSQL
-	// used by integration tests does not use TLS, so opt into "disable".
-	viper.Set("DBConfig.PostgreSQLConfig.ExtraParams", map[string]string{"sslmode": "disable"})
-	duration, _ := time.ParseDuration("1m")
-	db, dialect, _ := cm.InitDBClient(duration)
-	assert.NotNil(t, db)
-	assert.Equal(t, "pgx", dialect.Name())
+	setPostgreSQLTestConfig()
+	assertDBClientInitialized(t, "pgx")
 }
 
 // Test the credential provider path initializes correctly against a real
@@ -101,17 +122,8 @@ func (s *DBTestSuite) TestInitDBClient_MySQL_CredentialProvider() {
 	// viper: the suite only happens to run them in an order that works.
 	viper.Set("DBConfig.MySQLConfig.User", "root")
 	viper.Set("DBConfig.MySQLConfig.Password", "")
-	viper.Set(common.DBCredentialProviderEnabled, true)
-	viper.Set(common.DBCredentialProvider, dbcreds.StaticProviderName)
-	defer func() {
-		viper.Set(common.DBCredentialProviderEnabled, false)
-		viper.Set(common.DBCredentialProvider, "")
-	}()
-
-	duration, _ := time.ParseDuration("1m")
-	db, dialect, _ := cm.InitDBClient(duration)
-	assert.NotNil(t, db)
-	assert.Equal(t, "mysql", dialect.Name())
+	useStaticCredentialProvider(t)
+	assertDBClientInitialized(t, "mysql")
 }
 
 // Test the credential provider path for PostgreSQL.
@@ -121,27 +133,11 @@ func (s *DBTestSuite) TestInitDBClient_PostgreSQL_CredentialProvider() {
 		return
 	}
 	t := s.T()
-	viper.Set("DBDriverName", "pgx")
-	viper.Set("DBConfig.PostgreSQLConfig.DBName", "mlpipeline")
 	// localhost, matching the pre-provider case above: the integration
 	// workflow port-forwards without --address, which binds loopback only.
-	viper.Set("DBConfig.PostgreSQLConfig.Host", "localhost")
-	viper.Set("DBConfig.PostgreSQLConfig.User", "user")
-	viper.Set("DBConfig.PostgreSQLConfig.Password", "password")
-	// sslmode must be set explicitly (secure-by-default); the local PostgreSQL
-	// used by integration tests does not use TLS, so opt into "disable".
-	viper.Set("DBConfig.PostgreSQLConfig.ExtraParams", map[string]string{"sslmode": "disable"})
-	viper.Set(common.DBCredentialProviderEnabled, true)
-	viper.Set(common.DBCredentialProvider, dbcreds.StaticProviderName)
-	defer func() {
-		viper.Set(common.DBCredentialProviderEnabled, false)
-		viper.Set(common.DBCredentialProvider, "")
-	}()
-
-	duration, _ := time.ParseDuration("1m")
-	db, dialect, _ := cm.InitDBClient(duration)
-	assert.NotNil(t, db)
-	assert.Equal(t, "pgx", dialect.Name())
+	setPostgreSQLTestConfig()
+	useStaticCredentialProvider(t)
+	assertDBClientInitialized(t, "pgx")
 }
 
 func TestDB(t *testing.T) {

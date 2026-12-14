@@ -159,12 +159,7 @@ var _ = Describe("Driver plugin >", Label(FullRegression, E2eDriverPlugin), func
 func runPipelineObservingPods(pipelineFile string, pipelineDir string, testContext *apitests.TestContext, argoClient argoclient.Interface, checkImagePulls bool) (string, *e2e_utils.WorkflowPodObserver) {
 	testutil.CheckIfSkipping(pipelineFile)
 	pipelineFilePath := filepath.Join(testutil.GetPipelineFilesDir(), pipelineDir, pipelineFile)
-	logger.Log("Uploading pipeline file %s", pipelineFile)
-	uploadedPipeline, uploadErr := testutil.UploadPipeline(pipelineUploadClient, pipelineFilePath, &testContext.Pipeline.PipelineGeneratedName, nil)
-	Expect(uploadErr).To(BeNil(), "Failed to upload pipeline %s", pipelineFile)
-	testContext.Pipeline.CreatedPipelines = append(testContext.Pipeline.CreatedPipelines, uploadedPipeline)
-	logger.Log("Upload of pipeline file '%s' successful", pipelineFile)
-	uploadedPipelineVersion := testutil.GetLatestPipelineVersion(pipelineClient, &uploadedPipeline.PipelineID)
+	uploadedPipeline, uploadedPipelineVersion := uploadPipelineFileForRun(pipelineFile, pipelineFilePath, testContext)
 	pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(pipelineFilePath)
 
 	createdRun := e2e_utils.CreatePipelineRun(runClient, testContext, &uploadedPipeline.PipelineID, &uploadedPipelineVersion.PipelineVersionID, experimentID, pipelineRuntimeInputs)
