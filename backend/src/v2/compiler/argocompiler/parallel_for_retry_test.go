@@ -19,14 +19,9 @@ import (
 	"testing"
 
 	wfapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
-	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/config/proxy"
-	"github.com/kubeflow/pipelines/backend/src/common/util"
-	"github.com/kubeflow/pipelines/backend/src/v2/compiler/argocompiler"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // The pipeline runs a task with set_retry(20) inside dsl.ParallelFor
@@ -34,24 +29,8 @@ import (
 // task in the loop body rather than to the loop.
 func TestCompileParallelForTaskRetriesPerIteration(t *testing.T) {
 	proxy.InitializeConfigWithEmptyForTests()
-	pipelineSpec, platformSpec, err := util.LoadPipelineAndPlatformSpec("testdata/parallel_for_with_retry.yaml")
-	require.NoError(t, err)
-	pipelineJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineJSON, pipelineStruct))
-
-	workflow, err := argocompiler.Compile(
-		&pipelinespec.PipelineJob{PipelineSpec: pipelineStruct},
-		platformSpec.GetPlatforms()["kubernetes"],
-		&argocompiler.Options{},
-	)
-	require.NoError(t, err)
-
-	templates := make(map[string]wfapi.Template, len(workflow.Spec.Templates))
-	for _, template := range workflow.Spec.Templates {
-		templates[template.Name] = template
-	}
+	workflow := compilePipelineFile(t, "testdata/parallel_for_with_retry.yaml")
+	templates := templatesByName(workflow)
 
 	loopBody, found := templates["comp-for-loop-1"]
 	require.True(t, found, "missing loop body template")

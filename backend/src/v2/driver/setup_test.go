@@ -382,10 +382,7 @@ func (tc *TestContext) RunRootDag(testSetup *TestContext, run *apiv2.Run, runtim
 	require.NoError(tc.T, err)
 	require.NotNil(tc.T, execution)
 
-	task, err := tc.ClientManager.KFPAPIClient().GetTask(context.Background(), &apiv2.GetTaskRequest{TaskId: execution.TaskID})
-	require.NoError(tc.T, err)
-	require.NotNil(tc.T, task)
-	require.Equal(tc.T, execution.TaskID, task.TaskId)
+	task := tc.fetchExecutionTask(execution)
 
 	return execution, task
 }
@@ -410,10 +407,7 @@ func (tc *TestContext) RunDagDriver(
 	require.NoError(t, err)
 	require.NotNil(t, execution)
 
-	task, err := tc.ClientManager.KFPAPIClient().GetTask(context.Background(), &apiv2.GetTaskRequest{TaskId: execution.TaskID})
-	require.NoError(t, err)
-	require.NotNil(t, task)
-	require.Equal(t, execution.TaskID, task.TaskId)
+	task := tc.fetchExecutionTask(execution)
 	require.Equal(t, taskName, task.GetName())
 
 	return execution, task
@@ -459,10 +453,7 @@ func (tc *TestContext) RunContainerDriver(
 	require.NoError(tc.T, err)
 	require.NotNil(tc.T, execution)
 
-	task, err := tc.ClientManager.KFPAPIClient().GetTask(context.Background(), &apiv2.GetTaskRequest{TaskId: execution.TaskID})
-	require.NoError(tc.T, err)
-	require.NotNil(tc.T, task)
-	require.Equal(tc.T, execution.TaskID, task.TaskId)
+	task := tc.fetchExecutionTask(execution)
 	require.Equal(tc.T, taskName, task.GetName())
 	if task.State != apiv2.PipelineTask_CACHED {
 		expectedState := apiv2.PipelineTask_RUNNING
@@ -832,23 +823,7 @@ func (tc *TestContext) setupDagOptions(
 	kubernetesExecutorConfig *kubernetesplatform.KubernetesExecutorConfig,
 ) common.Options {
 	componentSpec := tc.PipelineSpec.Components[taskSpec.ComponentRef.Name]
-
-	ds := tc.PipelineSpec.GetDeploymentSpec()
-	platformDeploymentSpec := &pipelinespec.PlatformDeploymentConfig{}
-
-	b, err := protojson.Marshal(ds)
-	require.NoError(tc.T, err)
-	err = protojson.Unmarshal(b, platformDeploymentSpec)
-	require.NoError(tc.T, err)
-	assert.NotNil(tc.T, platformDeploymentSpec)
-
-	cs := platformDeploymentSpec.Executors[componentSpec.GetExecutorLabel()]
-	containerExecutorSpec := &pipelinespec.PipelineDeploymentConfig_ExecutorSpec{}
-	b, err = protojson.Marshal(cs)
-	require.NoError(tc.T, err)
-	err = protojson.Unmarshal(b, containerExecutorSpec)
-	require.NoError(tc.T, err)
-	assert.NotNil(tc.T, containerExecutorSpec)
+	tc.executorSpecForComponent(componentSpec)
 
 	return common.Options{
 		PipelineName:             TestPipelineName,
@@ -881,23 +856,7 @@ func (tc *TestContext) setupContainerOptions(
 	kubernetesExecutorConfig *kubernetesplatform.KubernetesExecutorConfig,
 ) common.Options {
 	componentSpec := tc.PipelineSpec.Components[taskSpec.ComponentRef.Name]
-
-	ds := tc.PipelineSpec.GetDeploymentSpec()
-	platformDeploymentSpec := &pipelinespec.PlatformDeploymentConfig{}
-
-	b, err := protojson.Marshal(ds)
-	require.NoError(tc.T, err)
-	err = protojson.Unmarshal(b, platformDeploymentSpec)
-	require.NoError(tc.T, err)
-	assert.NotNil(tc.T, platformDeploymentSpec)
-
-	cs := platformDeploymentSpec.Executors[componentSpec.GetExecutorLabel()]
-	containerExecutorSpec := &pipelinespec.PipelineDeploymentConfig_ExecutorSpec{}
-	b, err = protojson.Marshal(cs)
-	require.NoError(tc.T, err)
-	err = protojson.Unmarshal(b, containerExecutorSpec)
-	require.NoError(tc.T, err)
-	assert.NotNil(tc.T, containerExecutorSpec)
+	containerExecutorSpec := tc.executorSpecForComponent(componentSpec)
 
 	return common.Options{
 		PipelineName:             TestPipelineName,
@@ -920,6 +879,42 @@ func (tc *TestContext) setupContainerOptions(
 		PodUID:    "some-uid",
 		ScopePath: tc.ScopePath,
 	}
+}
+
+// fetchExecutionTask loads the task created by execution from the API and
+// asserts it matches the execution's task id.
+func (tc *TestContext) fetchExecutionTask(execution *Execution) *apiv2.PipelineTask {
+	t := tc.T
+	t.Helper()
+	task, err := tc.ClientManager.KFPAPIClient().GetTask(context.Background(), &apiv2.GetTaskRequest{TaskId: execution.TaskID})
+	require.NoError(t, err)
+	require.NotNil(t, task)
+	require.Equal(t, execution.TaskID, task.TaskId)
+	return task
+}
+
+// executorSpecForComponent round-trips the platform deployment spec through
+// protojson and returns the container executor spec for componentSpec.
+func (tc *TestContext) executorSpecForComponent(componentSpec *pipelinespec.ComponentSpec) *pipelinespec.PipelineDeploymentConfig_ExecutorSpec {
+	t := tc.T
+	t.Helper()
+	ds := tc.PipelineSpec.GetDeploymentSpec()
+	platformDeploymentSpec := &pipelinespec.PlatformDeploymentConfig{}
+
+	b, err := protojson.Marshal(ds)
+	require.NoError(t, err)
+	err = protojson.Unmarshal(b, platformDeploymentSpec)
+	require.NoError(t, err)
+	assert.NotNil(t, platformDeploymentSpec)
+
+	cs := platformDeploymentSpec.Executors[componentSpec.GetExecutorLabel()]
+	containerExecutorSpec := &pipelinespec.PipelineDeploymentConfig_ExecutorSpec{}
+	b, err = protojson.Marshal(cs)
+	require.NoError(t, err)
+	err = protojson.Unmarshal(b, containerExecutorSpec)
+	require.NoError(t, err)
+	assert.NotNil(t, containerExecutorSpec)
+	return containerExecutorSpec
 }
 
 func (tc *TestContext) fetchParameter(key string, params []*apiv2.PipelineTask_InputOutputs_IOParameter) *apiv2.PipelineTask_InputOutputs_IOParameter {

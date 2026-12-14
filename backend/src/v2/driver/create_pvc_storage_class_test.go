@@ -19,10 +19,13 @@ import (
 	"testing"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/driver/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -84,51 +87,18 @@ func TestContainer_CreatePVCStorageClassSemantics(t *testing.T) {
 			tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/nested_k8s_pvc_outputs.yaml")
 
 			_, nestedTask := tc.RunDagDriver("nested", tc.RootTask)
-			err := tc.Push("createpvc")
-			if err != nil {
-				t.Fatalf("failed to push scope path: %v", err)
-			}
-			defer func() {
-				_, ok := tc.Pop()
-				if !ok {
-					t.Fatal("failed to pop scope path")
-				}
-			}()
+			popScope := pushCreatePVCScope(t, tc)
+			defer popScope()
 
-			taskSpec := tc.GetLast().GetTaskSpec()
 			if tt.storageClassInput != nil {
-				taskSpec.GetInputs().GetParameters()["storage_class_name"] =
-					&pipelinespec.TaskInputsSpec_InputParameterSpec{
-						Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_RuntimeValue{
-							RuntimeValue: &pipelinespec.ValueOrRuntimeParameter{
-								Value: &pipelinespec.ValueOrRuntimeParameter_Constant{
-									Constant: structpb.NewStringValue(*tt.storageClassInput),
-								},
-							},
-						},
-					}
+				setStorageClassNameConstant(tc.GetLast().GetTaskSpec(), *tt.storageClassInput)
 			}
-			kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-			if err != nil {
-				t.Fatalf("failed to load kubernetes executor config: %v", err)
-			}
-			opts := tc.setupContainerOptions(nestedTask, taskSpec, kubernetesExecutorConfig)
+			opts := createPVCOptions(t, tc, nestedTask)
 			opts.DefaultPVCStorageClass = tt.serverDefault
 
-			execution, err := Container(context.Background(), opts, tc.ClientManager)
-			if err != nil {
-				t.Fatalf("expected createpvc execution to succeed, got error: %v", err)
-			}
-			if execution == nil || execution.TaskID == "" {
-				t.Fatal("expected successful createpvc execution to return a task id")
-			}
+			runCreatePVCExecution(t, tc, opts)
 
-			pvc, err := tc.ClientManager.K8sClient().CoreV1().PersistentVolumeClaims(opts.Namespace).Get(
-				context.Background(), "nested-pvc", metav1.GetOptions{},
-			)
-			if err != nil {
-				t.Fatalf("failed to get created PVC: %v", err)
-			}
+			pvc := getCreatedPVC(t, tc, opts.Namespace, "nested-pvc")
 			assert.Equal(t, tt.expectedClassName, pvc.Spec.StorageClassName)
 		})
 	}
@@ -143,38 +113,13 @@ func TestContainer_CreatePVCStorageClassSemantics(t *testing.T) {
 func TestContainer_CreatePVCSdkCompiledOmittedStorageClass(t *testing.T) {
 	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/sdk_create_pvc_default_storage_class.yaml")
 
-	err := tc.Push("createpvc")
-	if err != nil {
-		t.Fatalf("failed to push scope path: %v", err)
-	}
-	defer func() {
-		_, ok := tc.Pop()
-		if !ok {
-			t.Fatal("failed to pop scope path")
-		}
-	}()
+	popScope := pushCreatePVCScope(t, tc)
+	defer popScope()
 
-	taskSpec := tc.GetLast().GetTaskSpec()
-	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-	if err != nil {
-		t.Fatalf("failed to load kubernetes executor config: %v", err)
-	}
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
+	opts := createPVCOptions(t, tc, tc.RootTask)
+	runCreatePVCExecution(t, tc, opts)
 
-	execution, err := Container(context.Background(), opts, tc.ClientManager)
-	if err != nil {
-		t.Fatalf("expected createpvc execution to succeed, got error: %v", err)
-	}
-	if execution == nil || execution.TaskID == "" {
-		t.Fatal("expected successful createpvc execution to return a task id")
-	}
-
-	pvc, err := tc.ClientManager.K8sClient().CoreV1().PersistentVolumeClaims(opts.Namespace).Get(
-		context.Background(), "sdk-pvc", metav1.GetOptions{},
-	)
-	if err != nil {
-		t.Fatalf("failed to get created PVC: %v", err)
-	}
+	pvc := getCreatedPVC(t, tc, opts.Namespace, "sdk-pvc")
 	assert.Nil(t, pvc.Spec.StorageClassName)
 }
 
@@ -186,49 +131,16 @@ func TestContainer_CreatePVCSdkCompiledOmittedStorageClass(t *testing.T) {
 func TestContainer_CreatePVCLegacyDefaultExplicitEmptyStorageClass(t *testing.T) {
 	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/sdk_create_pvc_legacy_default_storage_class.yaml")
 
-	err := tc.Push("createpvc")
-	if err != nil {
-		t.Fatalf("failed to push scope path: %v", err)
-	}
-	defer func() {
-		_, ok := tc.Pop()
-		if !ok {
-			t.Fatal("failed to pop scope path")
-		}
-	}()
+	popScope := pushCreatePVCScope(t, tc)
+	defer popScope()
 
-	taskSpec := tc.GetLast().GetTaskSpec()
-	taskSpec.GetInputs().GetParameters()["storage_class_name"] =
-		&pipelinespec.TaskInputsSpec_InputParameterSpec{
-			Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_RuntimeValue{
-				RuntimeValue: &pipelinespec.ValueOrRuntimeParameter{
-					Value: &pipelinespec.ValueOrRuntimeParameter_Constant{
-						Constant: structpb.NewStringValue(""),
-					},
-				},
-			},
-		}
-	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-	if err != nil {
-		t.Fatalf("failed to load kubernetes executor config: %v", err)
-	}
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
+	setStorageClassNameConstant(tc.GetLast().GetTaskSpec(), "")
+	opts := createPVCOptions(t, tc, tc.RootTask)
 	opts.DefaultPVCStorageClass = new("server-default")
 
-	execution, err := Container(context.Background(), opts, tc.ClientManager)
-	if err != nil {
-		t.Fatalf("expected createpvc execution to succeed, got error: %v", err)
-	}
-	if execution == nil || execution.TaskID == "" {
-		t.Fatal("expected successful createpvc execution to return a task id")
-	}
+	runCreatePVCExecution(t, tc, opts)
 
-	pvc, err := tc.ClientManager.K8sClient().CoreV1().PersistentVolumeClaims(opts.Namespace).Get(
-		context.Background(), "sdk-pvc", metav1.GetOptions{},
-	)
-	if err != nil {
-		t.Fatalf("failed to get created PVC: %v", err)
-	}
+	pvc := getCreatedPVC(t, tc, opts.Namespace, "sdk-pvc")
 	if pvc.Spec.StorageClassName == nil {
 		t.Fatal("expected task-level empty string to remain an opt-out, got nil StorageClassName")
 	}
@@ -245,38 +157,13 @@ func TestContainer_CreatePVCLegacyDefaultExplicitEmptyStorageClass(t *testing.T)
 func TestContainer_CreatePVCLegacyDefaultStorageClass(t *testing.T) {
 	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/sdk_create_pvc_legacy_default_storage_class.yaml")
 
-	err := tc.Push("createpvc")
-	if err != nil {
-		t.Fatalf("failed to push scope path: %v", err)
-	}
-	defer func() {
-		_, ok := tc.Pop()
-		if !ok {
-			t.Fatal("failed to pop scope path")
-		}
-	}()
+	popScope := pushCreatePVCScope(t, tc)
+	defer popScope()
 
-	taskSpec := tc.GetLast().GetTaskSpec()
-	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-	if err != nil {
-		t.Fatalf("failed to load kubernetes executor config: %v", err)
-	}
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
+	opts := createPVCOptions(t, tc, tc.RootTask)
+	runCreatePVCExecution(t, tc, opts)
 
-	execution, err := Container(context.Background(), opts, tc.ClientManager)
-	if err != nil {
-		t.Fatalf("expected createpvc execution to succeed, got error: %v", err)
-	}
-	if execution == nil || execution.TaskID == "" {
-		t.Fatal("expected successful createpvc execution to return a task id")
-	}
-
-	pvc, err := tc.ClientManager.K8sClient().CoreV1().PersistentVolumeClaims(opts.Namespace).Get(
-		context.Background(), "sdk-pvc", metav1.GetOptions{},
-	)
-	if err != nil {
-		t.Fatalf("failed to get created PVC: %v", err)
-	}
+	pvc := getCreatedPVC(t, tc, opts.Namespace, "sdk-pvc")
 	assert.Nil(t, pvc.Spec.StorageClassName)
 }
 
@@ -287,41 +174,16 @@ func TestContainer_CreatePVCLegacyDefaultStorageClass(t *testing.T) {
 func TestContainer_CreatePVCSdkCompiledOmittedStorageClassWithServerDefault(t *testing.T) {
 	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/sdk_create_pvc_default_storage_class.yaml")
 
-	err := tc.Push("createpvc")
-	if err != nil {
-		t.Fatalf("failed to push scope path: %v", err)
-	}
-	defer func() {
-		_, ok := tc.Pop()
-		if !ok {
-			t.Fatal("failed to pop scope path")
-		}
-	}()
+	popScope := pushCreatePVCScope(t, tc)
+	defer popScope()
 
-	taskSpec := tc.GetLast().GetTaskSpec()
-	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-	if err != nil {
-		t.Fatalf("failed to load kubernetes executor config: %v", err)
-	}
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
+	opts := createPVCOptions(t, tc, tc.RootTask)
 	opts.DefaultPVCStorageClass = new("server-default")
 
-	execution, err := Container(context.Background(), opts, tc.ClientManager)
-	if err != nil {
-		t.Fatalf("expected createpvc execution to succeed, got error: %v", err)
-	}
-	if execution == nil || execution.TaskID == "" {
-		t.Fatal("expected successful createpvc execution to return a task id")
-	}
+	runCreatePVCExecution(t, tc, opts)
 
-	pvc, err := tc.ClientManager.K8sClient().CoreV1().PersistentVolumeClaims(opts.Namespace).Get(
-		context.Background(), "sdk-pvc", metav1.GetOptions{},
-	)
-	if err != nil {
-		t.Fatalf("failed to get created PVC: %v", err)
-	}
-	require.NotNil(t, pvc.Spec.StorageClassName)
-	assert.Equal(t, "server-default", *pvc.Spec.StorageClassName)
+	pvc := getCreatedPVC(t, tc, opts.Namespace, "sdk-pvc")
+	assertPVCStorageClassName(t, pvc, "server-default")
 }
 
 // TestContainer_CreatePVCLegacyDefaultStorageClassWithServerDefault verifies
@@ -331,41 +193,16 @@ func TestContainer_CreatePVCSdkCompiledOmittedStorageClassWithServerDefault(t *t
 func TestContainer_CreatePVCLegacyDefaultStorageClassWithServerDefault(t *testing.T) {
 	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/sdk_create_pvc_legacy_default_storage_class.yaml")
 
-	err := tc.Push("createpvc")
-	if err != nil {
-		t.Fatalf("failed to push scope path: %v", err)
-	}
-	defer func() {
-		_, ok := tc.Pop()
-		if !ok {
-			t.Fatal("failed to pop scope path")
-		}
-	}()
+	popScope := pushCreatePVCScope(t, tc)
+	defer popScope()
 
-	taskSpec := tc.GetLast().GetTaskSpec()
-	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-	if err != nil {
-		t.Fatalf("failed to load kubernetes executor config: %v", err)
-	}
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
+	opts := createPVCOptions(t, tc, tc.RootTask)
 	opts.DefaultPVCStorageClass = new("server-default")
 
-	execution, err := Container(context.Background(), opts, tc.ClientManager)
-	if err != nil {
-		t.Fatalf("expected createpvc execution to succeed, got error: %v", err)
-	}
-	if execution == nil || execution.TaskID == "" {
-		t.Fatal("expected successful createpvc execution to return a task id")
-	}
+	runCreatePVCExecution(t, tc, opts)
 
-	pvc, err := tc.ClientManager.K8sClient().CoreV1().PersistentVolumeClaims(opts.Namespace).Get(
-		context.Background(), "sdk-pvc", metav1.GetOptions{},
-	)
-	if err != nil {
-		t.Fatalf("failed to get created PVC: %v", err)
-	}
-	require.NotNil(t, pvc.Spec.StorageClassName)
-	assert.Equal(t, "server-default", *pvc.Spec.StorageClassName)
+	pvc := getCreatedPVC(t, tc, opts.Namespace, "sdk-pvc")
+	assertPVCStorageClassName(t, pvc, "server-default")
 }
 
 // TestContainer_CreatePVCNonemptyComponentDefaultStorageClass verifies that a
@@ -375,25 +212,63 @@ func TestContainer_CreatePVCLegacyDefaultStorageClassWithServerDefault(t *testin
 func TestContainer_CreatePVCNonemptyComponentDefaultStorageClass(t *testing.T) {
 	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/sdk_create_pvc_nonempty_default_storage_class.yaml")
 
+	popScope := pushCreatePVCScope(t, tc)
+	defer popScope()
+
+	opts := createPVCOptions(t, tc, tc.RootTask)
+	opts.DefaultPVCStorageClass = new("server-default")
+
+	runCreatePVCExecution(t, tc, opts)
+
+	pvc := getCreatedPVC(t, tc, opts.Namespace, "sdk-pvc")
+	assertPVCStorageClassName(t, pvc, "standard-sc")
+}
+
+// pushCreatePVCScope pushes the "createpvc" scope path and returns the func
+// that pops it again.
+func pushCreatePVCScope(t *testing.T, tc *TestContext) func() {
+	t.Helper()
 	err := tc.Push("createpvc")
 	if err != nil {
 		t.Fatalf("failed to push scope path: %v", err)
 	}
-	defer func() {
+	return func() {
 		_, ok := tc.Pop()
 		if !ok {
 			t.Fatal("failed to pop scope path")
 		}
-	}()
+	}
+}
 
+// setStorageClassNameConstant injects value as the storage_class_name constant
+// input of taskSpec.
+func setStorageClassNameConstant(taskSpec *pipelinespec.PipelineTaskSpec, value string) {
+	taskSpec.GetInputs().GetParameters()["storage_class_name"] =
+		&pipelinespec.TaskInputsSpec_InputParameterSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_RuntimeValue{
+				RuntimeValue: &pipelinespec.ValueOrRuntimeParameter{
+					Value: &pipelinespec.ValueOrRuntimeParameter_Constant{
+						Constant: structpb.NewStringValue(value),
+					},
+				},
+			},
+		}
+}
+
+// createPVCOptions builds container options for the current createpvc scope.
+func createPVCOptions(t *testing.T, tc *TestContext, parentTask *apiv2.PipelineTask) common.Options {
+	t.Helper()
 	taskSpec := tc.GetLast().GetTaskSpec()
 	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
 	if err != nil {
 		t.Fatalf("failed to load kubernetes executor config: %v", err)
 	}
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
-	opts.DefaultPVCStorageClass = new("server-default")
+	return tc.setupContainerOptions(parentTask, taskSpec, kubernetesExecutorConfig)
+}
 
+// runCreatePVCExecution runs the container driver and asserts it returned a task id.
+func runCreatePVCExecution(t *testing.T, tc *TestContext, opts common.Options) {
+	t.Helper()
 	execution, err := Container(context.Background(), opts, tc.ClientManager)
 	if err != nil {
 		t.Fatalf("expected createpvc execution to succeed, got error: %v", err)
@@ -401,13 +276,23 @@ func TestContainer_CreatePVCNonemptyComponentDefaultStorageClass(t *testing.T) {
 	if execution == nil || execution.TaskID == "" {
 		t.Fatal("expected successful createpvc execution to return a task id")
 	}
+}
 
-	pvc, err := tc.ClientManager.K8sClient().CoreV1().PersistentVolumeClaims(opts.Namespace).Get(
-		context.Background(), "sdk-pvc", metav1.GetOptions{},
+// getCreatedPVC fetches the PVC created by the createpvc execution.
+func getCreatedPVC(t *testing.T, tc *TestContext, namespace, pvcName string) *corev1.PersistentVolumeClaim {
+	t.Helper()
+	pvc, err := tc.ClientManager.K8sClient().CoreV1().PersistentVolumeClaims(namespace).Get(
+		context.Background(), pvcName, metav1.GetOptions{},
 	)
 	if err != nil {
 		t.Fatalf("failed to get created PVC: %v", err)
 	}
+	return pvc
+}
+
+// assertPVCStorageClassName asserts the PVC has the non-nil StorageClassName want.
+func assertPVCStorageClassName(t *testing.T, pvc *corev1.PersistentVolumeClaim, want string) {
+	t.Helper()
 	require.NotNil(t, pvc.Spec.StorageClassName)
-	assert.Equal(t, "standard-sc", *pvc.Spec.StorageClassName)
+	assert.Equal(t, want, *pvc.Spec.StorageClassName)
 }

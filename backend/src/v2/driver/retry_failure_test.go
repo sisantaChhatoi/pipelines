@@ -154,20 +154,34 @@ func TestContainer_RetryPreResolutionFailureFinalizesExistingTask(t *testing.T) 
 	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
 	opts.Task = withBrokenParameterIterator(taskSpec)
 
-	_, err = Container(context.Background(), opts, tc.ClientManager)
+	requireBrokenIteratorContainerFailure(t, tc, opts)
+	assertFinalizedFailedRuntimeTask(t, tc, containerTaskID)
+}
+
+// requireBrokenIteratorContainerFailure runs the container driver with opts,
+// which must fail with the broken-iterator unmarshal error.
+func requireBrokenIteratorContainerFailure(t *testing.T, tc *TestContext, opts common.Options) {
+	t.Helper()
+	_, err := Container(context.Background(), opts, tc.ClientManager)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "error unmarshall raw string")
+}
 
+// assertFinalizedFailedRuntimeTask fetches taskID and asserts it was finalized
+// as a FAILED RUNTIME task with an end time and a status message.
+func assertFinalizedFailedRuntimeTask(t *testing.T, tc *TestContext, taskID string) *apiv2.PipelineTask {
+	t.Helper()
 	finalizedTask, err := tc.ClientManager.KFPAPIClient().GetTask(context.Background(), &apiv2.GetTaskRequest{
-		TaskId: containerTaskID,
+		TaskId: taskID,
 		RunId:  tc.Run.GetRunId(),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, containerTaskID, finalizedTask.GetTaskId())
+	assert.Equal(t, taskID, finalizedTask.GetTaskId())
 	assert.Equal(t, apiv2.PipelineTask_RUNTIME, finalizedTask.GetType())
 	assert.Equal(t, apiv2.PipelineTask_FAILED, finalizedTask.GetState())
 	assert.NotNil(t, finalizedTask.GetEndTime())
 	assert.NotEmpty(t, finalizedTask.GetStatusMetadata().GetMessage())
+	return finalizedTask
 }
 
 func TestContainer_RetryPreResolutionFailureWithIterationIndex(t *testing.T) {
@@ -214,20 +228,8 @@ func TestContainer_RetryPreResolutionFailureWithIterationIndex(t *testing.T) {
 	opts.IterationIndex = 0
 	opts.Task = withBrokenParameterIterator(taskSpec)
 
-	_, err = Container(context.Background(), opts, tc.ClientManager)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "error unmarshall raw string")
-
-	finalizedTask, err := tc.ClientManager.KFPAPIClient().GetTask(context.Background(), &apiv2.GetTaskRequest{
-		TaskId: processTaskID,
-		RunId:  tc.Run.GetRunId(),
-	})
-	require.NoError(t, err)
-	assert.Equal(t, processTaskID, finalizedTask.GetTaskId())
-	assert.Equal(t, apiv2.PipelineTask_RUNTIME, finalizedTask.GetType())
-	assert.Equal(t, apiv2.PipelineTask_FAILED, finalizedTask.GetState())
-	assert.NotNil(t, finalizedTask.GetEndTime())
-	assert.NotEmpty(t, finalizedTask.GetStatusMetadata().GetMessage())
+	requireBrokenIteratorContainerFailure(t, tc, opts)
+	finalizedTask := assertFinalizedFailedRuntimeTask(t, tc, processTaskID)
 	require.NotNil(t, finalizedTask.GetTypeAttributes())
 	assert.Equal(t, int64(0), finalizedTask.GetTypeAttributes().GetIterationIndex())
 }

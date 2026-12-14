@@ -313,6 +313,28 @@ func TestDecompressPipelineZip_ValidEmptyZip(t *testing.T) {
 // placed BEFORE targetName. tar.Reader.Next() fully decompresses PAX block data
 // internally; making the PAX payload exceed the traversal budget exhausts the
 // limiter during Next() before the target entry is ever reached.
+// finishTarGzWithTargetForTest appends targetName/targetContent as the final tar entry,
+// closes tw, and returns buf's contents gzip-compressed.
+func finishTarGzWithTargetForTest(t *testing.T, tw *tar.Writer, buf *bytes.Buffer, targetName string, targetContent string) []byte {
+	t.Helper()
+	require.NoError(t, tw.WriteHeader(&tar.Header{
+		Typeflag: tar.TypeReg,
+		Name:     targetName,
+		Mode:     0600,
+		Size:     int64(len(targetContent)),
+	}))
+	_, err := tw.Write([]byte(targetContent))
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	_, err = gw.Write(buf.Bytes())
+	require.NoError(t, err)
+	require.NoError(t, gw.Close())
+	return gzBuf.Bytes()
+}
+
 func createPreTargetPaxBomb(t *testing.T, targetName string, targetContent string, paxPayloadBytes int64) []byte {
 	t.Helper()
 	require.True(t, paxPayloadBytes > 0, "paxPayloadBytes must be positive")
@@ -361,22 +383,7 @@ func createPreTargetPaxBomb(t *testing.T, targetName string, targetContent strin
 	}
 
 	// Write the real target after the decoys.
-	require.NoError(t, tw.WriteHeader(&tar.Header{
-		Typeflag: tar.TypeReg,
-		Name:     targetName,
-		Mode:     0600,
-		Size:     int64(len(targetContent)),
-	}))
-	_, err := tw.Write([]byte(targetContent))
-	require.NoError(t, err)
-	require.NoError(t, tw.Close())
-
-	var gzBuf bytes.Buffer
-	gw := gzip.NewWriter(&gzBuf)
-	_, err = gw.Write(buf.Bytes())
-	require.NoError(t, err)
-	require.NoError(t, gw.Close())
-	return gzBuf.Bytes()
+	return finishTarGzWithTargetForTest(t, tw, &buf, targetName, targetContent)
 }
 
 // TestReadPipelineFile_TraversalBudgetExhaustion verifies that PAX metadata
@@ -436,22 +443,7 @@ func createExactSkippedBytesBomb(t *testing.T, targetName string, targetContent 
 
 	// 2. Write the target entry.
 	// When Next() yields this header, it will have consumed the 512-byte header.
-	require.NoError(t, tw.WriteHeader(&tar.Header{
-		Typeflag: tar.TypeReg,
-		Name:     targetName,
-		Mode:     0600,
-		Size:     int64(len(targetContent)),
-	}))
-	_, err := tw.Write([]byte(targetContent))
-	require.NoError(t, err)
-	require.NoError(t, tw.Close())
-
-	var gzBuf bytes.Buffer
-	gw := gzip.NewWriter(&gzBuf)
-	_, err = gw.Write(buf.Bytes())
-	require.NoError(t, err)
-	require.NoError(t, gw.Close())
-	return gzBuf.Bytes()
+	return finishTarGzWithTargetForTest(t, tw, &buf, targetName, targetContent)
 }
 
 // TestReadPipelineFile_TraversalBudgetBoundary verifies two distinct boundary

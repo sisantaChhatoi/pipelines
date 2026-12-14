@@ -222,24 +222,36 @@ func oomedWorkflowNodes() map[string]v1alpha1.NodeStatus {
 	}
 }
 
+// createOOMTask stores a task of the OOM fixture run in the given state, with the given pods.
+func createOOMTask(t *testing.T, store *FakeClientManager, runUUID, fingerprint string, state apiv2.PipelineTask_TaskState, pods []*apiv2.PipelineTask_TaskPod, statusMetadata model.JSONData) *model.Task {
+	t.Helper()
+	podSlice, err := model.ProtoSliceToJSONSlice(pods)
+	require.NoError(t, err)
+	task, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace: "ns1", RunUUID: runUUID, Name: "oom", DisplayName: "oom",
+		Type: model.TaskType(apiv2.PipelineTask_RUNTIME), State: model.TaskStatus(state),
+		Fingerprint: fingerprint, Pods: podSlice, StatusMetadata: statusMetadata, TypeAttrs: model.JSONData{},
+		StateHistory: model.JSONSlice{}, InputParameters: model.JSONSlice{}, OutputParameters: model.JSONSlice{},
+	})
+	require.NoError(t, err)
+	return task
+}
+
+// reportOOMedWorkflow reports the OOM fixture workflow for run and returns the reporting error.
+func reportOOMedWorkflow(t *testing.T, store *FakeClientManager, manager *ResourceManager, run *model.Run) error {
+	t.Helper()
+	workflow := reconcileTestWorkflow(run.K8SName, run.UUID, oomedWorkflowNodes())
+	syncWorkflowReportWithFakeCluster(t, store, workflow)
+	_, err := manager.ReportWorkflowResource(context.Background(), workflow)
+	return err
+}
+
 func TestReportWorkflowResource_ReconcilesRunningTaskWhenPodDied(t *testing.T) {
 	store, manager, run := initWithOneTimeRun(t)
 	defer store.Close()
 
-	pods, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_TaskPod{executorPod("oom-pod")})
-	require.NoError(t, err)
-	task, err := store.TaskStore().CreateTask(&model.Task{
-		Namespace: "ns1", RunUUID: run.UUID, Name: "oom", DisplayName: "oom",
-		Type: model.TaskType(apiv2.PipelineTask_RUNTIME), State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
-		Fingerprint: "fp-oom", Pods: pods, TypeAttrs: model.JSONData{},
-		StateHistory: model.JSONSlice{}, InputParameters: model.JSONSlice{}, OutputParameters: model.JSONSlice{},
-	})
-	require.NoError(t, err)
-
-	workflow := reconcileTestWorkflow(run.K8SName, run.UUID, oomedWorkflowNodes())
-	syncWorkflowReportWithFakeCluster(t, store, workflow)
-	_, err = manager.ReportWorkflowResource(context.Background(), workflow)
-	require.NoError(t, err)
+	task := createOOMTask(t, store, run.UUID, "fp-oom", apiv2.PipelineTask_RUNNING, []*apiv2.PipelineTask_TaskPod{executorPod("oom-pod")}, nil)
+	require.NoError(t, reportOOMedWorkflow(t, store, manager, run))
 
 	got, err := manager.GetTask(task.UUID)
 	require.NoError(t, err)
@@ -281,15 +293,7 @@ func TestReportWorkflowResource_ReconciliationErrorIsNotSwallowed(t *testing.T) 
 	store, manager, run := initWithOneTimeRun(t)
 	defer store.Close()
 
-	pods, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_TaskPod{executorPod("oom-pod")})
-	require.NoError(t, err)
-	task, err := store.TaskStore().CreateTask(&model.Task{
-		Namespace: "ns1", RunUUID: run.UUID, Name: "oom", DisplayName: "oom",
-		Type: model.TaskType(apiv2.PipelineTask_RUNTIME), State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
-		Fingerprint: "fp-oom", Pods: pods, TypeAttrs: model.JSONData{},
-		StateHistory: model.JSONSlice{}, InputParameters: model.JSONSlice{}, OutputParameters: model.JSONSlice{},
-	})
-	require.NoError(t, err)
+	task := createOOMTask(t, store, run.UUID, "fp-oom", apiv2.PipelineTask_RUNNING, []*apiv2.PipelineTask_TaskPod{executorPod("oom-pod")}, nil)
 
 	injectedErr := errors.New("injected API server outage")
 	manager.taskStore = &failingUpdateIfAttemptTaskStore{
@@ -298,9 +302,7 @@ func TestReportWorkflowResource_ReconciliationErrorIsNotSwallowed(t *testing.T) 
 		err:                injectedErr,
 	}
 
-	workflow := reconcileTestWorkflow(run.K8SName, run.UUID, oomedWorkflowNodes())
-	syncWorkflowReportWithFakeCluster(t, store, workflow)
-	_, err = manager.ReportWorkflowResource(context.Background(), workflow)
+	err := reportOOMedWorkflow(t, store, manager, run)
 	require.Error(t, err, "a reconciliation failure must not be swallowed as success")
 	assert.ErrorContains(t, err, injectedErr.Error())
 
@@ -314,20 +316,8 @@ func TestReportWorkflowResource_ReconcileDoesNotOverwriteSucceededTask(t *testin
 	store, manager, run := initWithOneTimeRun(t)
 	defer store.Close()
 
-	pods, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_TaskPod{executorPod("oom-pod")})
-	require.NoError(t, err)
-	task, err := store.TaskStore().CreateTask(&model.Task{
-		Namespace: "ns1", RunUUID: run.UUID, Name: "oom", DisplayName: "oom",
-		Type: model.TaskType(apiv2.PipelineTask_RUNTIME), State: model.TaskStatus(apiv2.PipelineTask_SUCCEEDED),
-		Fingerprint: "fp-oom-ok", Pods: pods, TypeAttrs: model.JSONData{},
-		StateHistory: model.JSONSlice{}, InputParameters: model.JSONSlice{}, OutputParameters: model.JSONSlice{},
-	})
-	require.NoError(t, err)
-
-	workflow := reconcileTestWorkflow(run.K8SName, run.UUID, oomedWorkflowNodes())
-	syncWorkflowReportWithFakeCluster(t, store, workflow)
-	_, err = manager.ReportWorkflowResource(context.Background(), workflow)
-	require.NoError(t, err)
+	task := createOOMTask(t, store, run.UUID, "fp-oom-ok", apiv2.PipelineTask_SUCCEEDED, []*apiv2.PipelineTask_TaskPod{executorPod("oom-pod")}, nil)
+	require.NoError(t, reportOOMedWorkflow(t, store, manager, run))
 
 	got, err := manager.GetTask(task.UUID)
 	require.NoError(t, err)
@@ -336,16 +326,7 @@ func TestReportWorkflowResource_ReconcileDoesNotOverwriteSucceededTask(t *testin
 
 func createRunningTaskWithExecutorPod(t *testing.T, store *FakeClientManager, runUUID, podName string) *model.Task {
 	t.Helper()
-	pods, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_TaskPod{executorPod(podName)})
-	require.NoError(t, err)
-	task, err := store.TaskStore().CreateTask(&model.Task{
-		Namespace: "ns1", RunUUID: runUUID, Name: "oom", DisplayName: "oom",
-		Type: model.TaskType(apiv2.PipelineTask_RUNTIME), State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
-		Fingerprint: "fp-" + podName, Pods: pods, TypeAttrs: model.JSONData{},
-		StateHistory: model.JSONSlice{}, InputParameters: model.JSONSlice{}, OutputParameters: model.JSONSlice{},
-	})
-	require.NoError(t, err)
-	return task
+	return createOOMTask(t, store, runUUID, "fp-"+podName, apiv2.PipelineTask_RUNNING, []*apiv2.PipelineTask_TaskPod{executorPod(podName)}, nil)
 }
 
 // The report that carries the old failure was read before RetryRun reset the task. Writing it
@@ -402,20 +383,8 @@ func TestReportWorkflowResource_DriverOnlyTaskStaysRunning(t *testing.T) {
 	store, manager, run := initWithOneTimeRun(t)
 	defer store.Close()
 
-	pods, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_TaskPod{driverPod("oom-driver")})
-	require.NoError(t, err)
-	task, err := store.TaskStore().CreateTask(&model.Task{
-		Namespace: "ns1", RunUUID: run.UUID, Name: "oom", DisplayName: "oom",
-		Type: model.TaskType(apiv2.PipelineTask_RUNTIME), State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
-		Fingerprint: "fp-driver-only", Pods: pods, TypeAttrs: model.JSONData{},
-		StateHistory: model.JSONSlice{}, InputParameters: model.JSONSlice{}, OutputParameters: model.JSONSlice{},
-	})
-	require.NoError(t, err)
-
-	workflow := reconcileTestWorkflow(run.K8SName, run.UUID, oomedWorkflowNodes())
-	syncWorkflowReportWithFakeCluster(t, store, workflow)
-	_, err = manager.ReportWorkflowResource(context.Background(), workflow)
-	require.NoError(t, err)
+	task := createOOMTask(t, store, run.UUID, "fp-driver-only", apiv2.PipelineTask_RUNNING, []*apiv2.PipelineTask_TaskPod{driverPod("oom-driver")}, nil)
+	require.NoError(t, reportOOMedWorkflow(t, store, manager, run))
 
 	got, err := manager.GetTask(task.UUID)
 	require.NoError(t, err)
@@ -457,24 +426,12 @@ func TestReportWorkflowResource_ReconcilePreservesCustomProperties(t *testing.T)
 	store, manager, run := initWithOneTimeRun(t)
 	defer store.Close()
 
-	pods, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_TaskPod{executorPod("oom-pod")})
-	require.NoError(t, err)
 	withPlugin, err := model.ProtoMessageToJSONData(&apiv2.PipelineTask_StatusMetadata{
 		CustomProperties: map[string]*structpb.Value{"owner": structpb.NewStringValue("plugin-a")},
 	})
 	require.NoError(t, err)
-	task, err := store.TaskStore().CreateTask(&model.Task{
-		Namespace: "ns1", RunUUID: run.UUID, Name: "oom", DisplayName: "oom",
-		Type: model.TaskType(apiv2.PipelineTask_RUNTIME), State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
-		Fingerprint: "fp-props", Pods: pods, StatusMetadata: withPlugin, TypeAttrs: model.JSONData{},
-		StateHistory: model.JSONSlice{}, InputParameters: model.JSONSlice{}, OutputParameters: model.JSONSlice{},
-	})
-	require.NoError(t, err)
-
-	workflow := reconcileTestWorkflow(run.K8SName, run.UUID, oomedWorkflowNodes())
-	syncWorkflowReportWithFakeCluster(t, store, workflow)
-	_, err = manager.ReportWorkflowResource(context.Background(), workflow)
-	require.NoError(t, err)
+	task := createOOMTask(t, store, run.UUID, "fp-props", apiv2.PipelineTask_RUNNING, []*apiv2.PipelineTask_TaskPod{executorPod("oom-pod")}, withPlugin)
+	require.NoError(t, reportOOMedWorkflow(t, store, manager, run))
 
 	got, err := manager.GetTask(task.UUID)
 	require.NoError(t, err)

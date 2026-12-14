@@ -32,8 +32,15 @@ import (
 // compilePipeline compiles a pipeline IR fixture the way the api-server does.
 func compilePipeline(t *testing.T, pipelineFile string) *wfapi.Workflow {
 	t.Helper()
-	pipelineSpec, platformSpec, err := util.LoadPipelineAndPlatformSpec(filepath.Join(
+	return compilePipelineFile(t, filepath.Join(
 		"../../../../../test_data/sdk_compiled_pipelines/valid", pipelineFile))
+}
+
+// compilePipelineFile compiles the pipeline (and its Kubernetes platform spec)
+// stored at path with default options.
+func compilePipelineFile(t *testing.T, path string) *wfapi.Workflow {
+	t.Helper()
+	pipelineSpec, platformSpec, err := util.LoadPipelineAndPlatformSpec(path)
 	require.NoError(t, err)
 	pipelineJSON, err := protojson.Marshal(pipelineSpec)
 	require.NoError(t, err)

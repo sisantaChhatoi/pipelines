@@ -1369,13 +1369,64 @@ func TestValidateVolumeMounts(t *testing.T) {
 	}
 }
 
-func TestWorkspaceMount_PassthroughVolumes_CaptureOnly(t *testing.T) {
+// initPodSpecPatchForTest runs initPodSpecPatch with the fixed IDs used by the
+// workspace and passthrough tests and asserts that it succeeds.
+func initPodSpecPatchForTest(
+	t *testing.T,
+	containerSpec *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec,
+	componentSpec *pipelinespec.ComponentSpec,
+	executorInput *pipelinespec.ExecutorInput,
+	taskCfg *TaskConfig,
+) *k8score.PodSpec {
+	t.Helper()
+	podSpec, err := initPodSpecPatch(containerSpec, componentSpec, executorInput, "27", "", "test", "run", "my-run-name", "1", "false", "false", taskCfg, "", nil, "", false, "", "ml-pipeline.kubeflow", "8887", nil, proxy.EmptyConfig())
+	assert.Nil(t, err)
+	return podSpec
+}
+
+// assertKFPWorkspacePodSpec checks the kfp-workspace PVC volume and its mount on the pod.
+func assertKFPWorkspacePodSpec(t *testing.T, podSpec *k8score.PodSpec) {
+	t.Helper()
+	if assert.Len(t, podSpec.Volumes, 1) {
+		assert.Equal(t, "kfp-workspace", podSpec.Volumes[0].Name)
+		if assert.NotNil(t, podSpec.Volumes[0].PersistentVolumeClaim) {
+			assert.Equal(t, "my-run-name-kfp-workspace", podSpec.Volumes[0].PersistentVolumeClaim.ClaimName)
+		}
+	}
+	if assert.Len(t, podSpec.Containers, 1) {
+		if assert.Len(t, podSpec.Containers[0].VolumeMounts, 1) {
+			assert.Equal(t, "kfp-workspace", podSpec.Containers[0].VolumeMounts[0].Name)
+			assert.Equal(t, "/kfp-workspace", podSpec.Containers[0].VolumeMounts[0].MountPath)
+		}
+	}
+}
+
+// assertKFPWorkspaceTaskConfig checks the kfp-workspace volume and mount captured on a TaskConfig.
+func assertKFPWorkspaceTaskConfig(t *testing.T, taskCfg *TaskConfig) {
+	t.Helper()
+	if assert.Len(t, taskCfg.Volumes, 1) {
+		assert.Equal(t, "kfp-workspace", taskCfg.Volumes[0].Name)
+		if assert.NotNil(t, taskCfg.Volumes[0].PersistentVolumeClaim) {
+			assert.Equal(t, "my-run-name-kfp-workspace", taskCfg.Volumes[0].PersistentVolumeClaim.ClaimName)
+		}
+	}
+	if assert.Len(t, taskCfg.VolumeMounts, 1) {
+		assert.Equal(t, "kfp-workspace", taskCfg.VolumeMounts[0].Name)
+		assert.Equal(t, "/kfp-workspace", taskCfg.VolumeMounts[0].MountPath)
+	}
+}
+
+// initWorkspaceVolumesPassthroughPodSpec builds the pod spec patch for a task
+// that reads the workspace path and passes Kubernetes volumes through to the
+// TaskConfig, applying them to the task pod only when applyToTask is true.
+func initWorkspaceVolumesPassthroughPodSpec(t *testing.T, applyToTask bool) (*k8score.PodSpec, *TaskConfig) {
+	t.Helper()
 	containerSpec := &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{Image: "python:3.11"}
 	componentSpec := &pipelinespec.ComponentSpec{
 		TaskConfigPassthroughs: []*pipelinespec.TaskConfigPassthrough{
 			{
 				Field:       pipelinespec.TaskConfigPassthroughType_KUBERNETES_VOLUMES,
-				ApplyToTask: false,
+				ApplyToTask: applyToTask,
 			},
 		},
 	}
@@ -1387,8 +1438,11 @@ func TestWorkspaceMount_PassthroughVolumes_CaptureOnly(t *testing.T) {
 		},
 	}
 	taskCfg := &TaskConfig{}
-	podSpec, err := initPodSpecPatch(containerSpec, componentSpec, executorInput, "27", "", "test", "run", "my-run-name", "1", "false", "false", taskCfg, "", nil, "", false, "", "ml-pipeline.kubeflow", "8887", nil, proxy.EmptyConfig())
-	assert.Nil(t, err)
+	return initPodSpecPatchForTest(t, containerSpec, componentSpec, executorInput, taskCfg), taskCfg
+}
+
+func TestWorkspaceMount_PassthroughVolumes_CaptureOnly(t *testing.T) {
+	podSpec, taskCfg := initWorkspaceVolumesPassthroughPodSpec(t, false)
 
 	// Should not mount workspace to pod (no volumes on pod), only capture to TaskConfig
 	assert.Empty(t, podSpec.Volumes)
@@ -1396,70 +1450,20 @@ func TestWorkspaceMount_PassthroughVolumes_CaptureOnly(t *testing.T) {
 	assert.NotEmpty(t, taskCfg.Volumes)
 	assert.NotEmpty(t, taskCfg.VolumeMounts)
 
-	if assert.Len(t, taskCfg.Volumes, 1) {
-		assert.Equal(t, "kfp-workspace", taskCfg.Volumes[0].Name)
-		if assert.NotNil(t, taskCfg.Volumes[0].PersistentVolumeClaim) {
-			assert.Equal(t, "my-run-name-kfp-workspace", taskCfg.Volumes[0].PersistentVolumeClaim.ClaimName)
-		}
-	}
-
-	if assert.Len(t, taskCfg.VolumeMounts, 1) {
-		assert.Equal(t, "kfp-workspace", taskCfg.VolumeMounts[0].Name)
-		assert.Equal(t, "/kfp-workspace", taskCfg.VolumeMounts[0].MountPath)
-	}
+	assertKFPWorkspaceTaskConfig(t, taskCfg)
 }
 
 func TestWorkspaceMount_PassthroughVolumes_ApplyAndCapture(t *testing.T) {
-	containerSpec := &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{Image: "python:3.11"}
-	componentSpec := &pipelinespec.ComponentSpec{
-		TaskConfigPassthroughs: []*pipelinespec.TaskConfigPassthrough{
-			{
-				Field:       pipelinespec.TaskConfigPassthroughType_KUBERNETES_VOLUMES,
-				ApplyToTask: true,
-			},
-		},
-	}
-	executorInput := &pipelinespec.ExecutorInput{
-		Inputs: &pipelinespec.ExecutorInput_Inputs{
-			ParameterValues: map[string]*structpb.Value{
-				"workspace_param": {Kind: &structpb.Value_StringValue{StringValue: "{{$.workspace_path}}"}},
-			},
-		},
-	}
-	taskCfg := &TaskConfig{}
-	podSpec, err := initPodSpecPatch(containerSpec, componentSpec, executorInput, "27", "", "test", "run", "my-run-name", "1", "false", "false", taskCfg, "", nil, "", false, "", "ml-pipeline.kubeflow", "8887", nil, proxy.EmptyConfig())
-	assert.Nil(t, err)
+	podSpec, taskCfg := initWorkspaceVolumesPassthroughPodSpec(t, true)
 	// Should mount workspace to pod and also capture to TaskConfig
 	assert.NotEmpty(t, podSpec.Volumes)
 	assert.NotEmpty(t, podSpec.Containers[0].VolumeMounts)
 	assert.NotEmpty(t, taskCfg.Volumes)
 	assert.NotEmpty(t, taskCfg.VolumeMounts)
 
-	if assert.Len(t, podSpec.Volumes, 1) {
-		assert.Equal(t, "kfp-workspace", podSpec.Volumes[0].Name)
-		if assert.NotNil(t, podSpec.Volumes[0].PersistentVolumeClaim) {
-			assert.Equal(t, "my-run-name-kfp-workspace", podSpec.Volumes[0].PersistentVolumeClaim.ClaimName)
-		}
-	}
+	assertKFPWorkspacePodSpec(t, podSpec)
 
-	if assert.Len(t, podSpec.Containers, 1) {
-		if assert.Len(t, podSpec.Containers[0].VolumeMounts, 1) {
-			assert.Equal(t, "kfp-workspace", podSpec.Containers[0].VolumeMounts[0].Name)
-			assert.Equal(t, "/kfp-workspace", podSpec.Containers[0].VolumeMounts[0].MountPath)
-		}
-	}
-
-	if assert.Len(t, taskCfg.Volumes, 1) {
-		assert.Equal(t, "kfp-workspace", taskCfg.Volumes[0].Name)
-		if assert.NotNil(t, taskCfg.Volumes[0].PersistentVolumeClaim) {
-			assert.Equal(t, "my-run-name-kfp-workspace", taskCfg.Volumes[0].PersistentVolumeClaim.ClaimName)
-		}
-	}
-
-	if assert.Len(t, taskCfg.VolumeMounts, 1) {
-		assert.Equal(t, "kfp-workspace", taskCfg.VolumeMounts[0].Name)
-		assert.Equal(t, "/kfp-workspace", taskCfg.VolumeMounts[0].MountPath)
-	}
+	assertKFPWorkspaceTaskConfig(t, taskCfg)
 }
 
 func TestWorkspaceMount_TriggeredByArtifactMetadata(t *testing.T) {
@@ -1519,18 +1523,7 @@ func TestWorkspaceMount_TriggeredByArtifactMetadata(t *testing.T) {
 	assert.Nil(t, err)
 
 	// Expect workspace volume mounted
-	if assert.Len(t, podSpec.Volumes, 1) {
-		assert.Equal(t, "kfp-workspace", podSpec.Volumes[0].Name)
-		if assert.NotNil(t, podSpec.Volumes[0].PersistentVolumeClaim) {
-			assert.Equal(t, "my-run-name-kfp-workspace", podSpec.Volumes[0].PersistentVolumeClaim.ClaimName)
-		}
-	}
-	if assert.Len(t, podSpec.Containers, 1) {
-		if assert.Len(t, podSpec.Containers[0].VolumeMounts, 1) {
-			assert.Equal(t, "kfp-workspace", podSpec.Containers[0].VolumeMounts[0].Name)
-			assert.Equal(t, "/kfp-workspace", podSpec.Containers[0].VolumeMounts[0].MountPath)
-		}
-	}
+	assertKFPWorkspacePodSpec(t, podSpec)
 
 	// Expect volumes to be captured in TaskConfig
 	if assert.Len(t, taskCfg.Volumes, 1) {
@@ -1557,8 +1550,7 @@ func Test_initPodSpecPatch_TaskConfig_Env_Passthrough_CaptureOnly(t *testing.T) 
 	}
 	executorInput := &pipelinespec.ExecutorInput{}
 	taskCfg := &TaskConfig{}
-	podSpec, err := initPodSpecPatch(containerSpec, componentSpec, executorInput, "27", "", "test", "run", "my-run-name", "1", "false", "false", taskCfg, "", nil, "", false, "", "ml-pipeline.kubeflow", "8887", nil, proxy.EmptyConfig())
-	assert.Nil(t, err)
+	podSpec := initPodSpecPatchForTest(t, containerSpec, componentSpec, executorInput, taskCfg)
 
 	// User-defined env should be captured to TaskConfig only, not applied to pod
 	// However, KFP env vars (KFP_POD_NAME, KFP_POD_UID, NAMESPACE) are always added to pod
@@ -1749,8 +1741,7 @@ func Test_initPodSpecPatch_TaskConfig_Resources_Passthrough_ApplyAndCapture(t *t
 	}
 	executorInput := &pipelinespec.ExecutorInput{}
 	taskCfg := &TaskConfig{}
-	podSpec, err := initPodSpecPatch(containerSpec, componentSpec, executorInput, "27", "", "test", "run", "my-run-name", "1", "false", "false", taskCfg, "", nil, "", false, "", "ml-pipeline.kubeflow", "8887", nil, proxy.EmptyConfig())
-	assert.Nil(t, err)
+	podSpec := initPodSpecPatchForTest(t, containerSpec, componentSpec, executorInput, taskCfg)
 	// Resources should be both on pod and in TaskConfig
 	assert.NotEmpty(t, podSpec.Containers[0].Resources.Requests)
 	assert.NotEmpty(t, podSpec.Containers[0].Resources.Limits)
@@ -1768,6 +1759,42 @@ func Test_initPodSpecPatch_TaskConfig_Resources_Passthrough_ApplyAndCapture(t *t
 	assert.Equal(t, k8sres.MustParse("2"), resCfg.Limits[k8score.ResourceCPU])
 	assert.Equal(t, k8sres.MustParse("0.65G"), resCfg.Requests[k8score.ResourceMemory])
 	assert.Equal(t, k8sres.MustParse("1.5G"), resCfg.Limits[k8score.ResourceMemory])
+}
+
+// assertExampleToleration asserts the single "example-key" NoExecute toleration
+// with a 3600s toleration period used by the affinity/toleration tests.
+func assertExampleToleration(t *testing.T, tolerations []k8score.Toleration) {
+	t.Helper()
+	if assert.Len(t, tolerations, 1) {
+		assert.Equal(t, "example-key", tolerations[0].Key)
+		assert.Equal(t, k8score.TaintEffect("NoExecute"), tolerations[0].Effect)
+		if assert.NotNil(t, tolerations[0].TolerationSeconds) {
+			assert.Equal(t, int64(3600), *tolerations[0].TolerationSeconds)
+		}
+	}
+}
+
+// assertZoneMatchExpression asserts the first expression is "zone In [us-west-1]".
+func assertZoneMatchExpression(t *testing.T, exprs []k8score.NodeSelectorRequirement) {
+	t.Helper()
+	if assert.NotEmpty(t, exprs) {
+		assert.Equal(t, "zone", exprs[0].Key)
+		assert.Equal(t, k8score.NodeSelectorOpIn, exprs[0].Operator)
+		assert.Equal(t, []string{"us-west-1"}, exprs[0].Values)
+	}
+}
+
+// assertPreferredZoneAffinity asserts a preferred node affinity of weight 100
+// on "zone In [us-west-1]".
+func assertPreferredZoneAffinity(t *testing.T, affinity *k8score.Affinity) {
+	t.Helper()
+	if assert.NotNil(t, affinity) && assert.NotNil(t, affinity.NodeAffinity) {
+		prefs := affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution
+		if assert.NotEmpty(t, prefs) {
+			assert.Equal(t, int32(100), prefs[0].Weight)
+			assertZoneMatchExpression(t, prefs[0].Preference.MatchExpressions)
+		}
+	}
 }
 
 func Test_initPodSpecPatch_TaskConfig_Affinity_NodeSelector_Tolerations_Passthrough(t *testing.T) {
@@ -1810,10 +1837,9 @@ func Test_initPodSpecPatch_TaskConfig_Affinity_NodeSelector_Tolerations_Passthro
 
 	taskCfg := &TaskConfig{}
 
-	podSpec, err := initPodSpecPatch(containerSpec, componentSpec, executorInput, "27", "", "test", "run", "my-run-name", "1", "false", "false", taskCfg, "", nil, "", false, "", "ml-pipeline.kubeflow", "8887", nil, proxy.EmptyConfig())
-	assert.Nil(t, err)
+	podSpec := initPodSpecPatchForTest(t, containerSpec, componentSpec, executorInput, taskCfg)
 
-	err = extendPodSpecPatch(
+	err := extendPodSpecPatch(
 		newTestLoggerContext(t),
 		podSpec,
 		opts,
@@ -1827,22 +1853,13 @@ func Test_initPodSpecPatch_TaskConfig_Affinity_NodeSelector_Tolerations_Passthro
 	assert.Empty(t, podSpec.Tolerations)
 
 	assert.Equal(t, map[string]string{"disktype": "ssd"}, taskCfg.NodeSelector)
-	if assert.Len(t, taskCfg.Tolerations, 1) {
-		assert.Equal(t, "example-key", taskCfg.Tolerations[0].Key)
-		assert.Equal(t, k8score.TaintEffect("NoExecute"), taskCfg.Tolerations[0].Effect)
-		if assert.NotNil(t, taskCfg.Tolerations[0].TolerationSeconds) {
-			assert.Equal(t, int64(3600), *taskCfg.Tolerations[0].TolerationSeconds)
-		}
-	}
+	assertExampleToleration(t, taskCfg.Tolerations)
 
 	if assert.NotNil(t, taskCfg.Affinity) && assert.NotNil(t, taskCfg.Affinity.NodeAffinity) {
 		if assert.NotNil(t, taskCfg.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution) {
 			terms := taskCfg.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
-			if assert.NotEmpty(t, terms) && assert.NotEmpty(t, terms[0].MatchExpressions) {
-				expr := terms[0].MatchExpressions[0]
-				assert.Equal(t, "zone", expr.Key)
-				assert.Equal(t, k8score.NodeSelectorOpIn, expr.Operator)
-				assert.Equal(t, []string{"us-west-1"}, expr.Values)
+			if assert.NotEmpty(t, terms) {
+				assertZoneMatchExpression(t, terms[0].MatchExpressions)
 			}
 		}
 	}
@@ -1889,10 +1906,9 @@ func Test_initPodSpecPatch_TaskConfig_Affinity_NodeSelector_Tolerations_ApplyAnd
 	executorInput := &pipelinespec.ExecutorInput{Inputs: &pipelinespec.ExecutorInput_Inputs{ParameterValues: map[string]*structpb.Value{}}}
 	taskCfg := &TaskConfig{}
 
-	podSpec, err := initPodSpecPatch(containerSpec, componentSpec, executorInput, "27", "", "test", "run", "my-run-name", "1", "false", "false", taskCfg, "", nil, "", false, "", "ml-pipeline.kubeflow", "8887", nil, proxy.EmptyConfig())
-	assert.Nil(t, err)
+	podSpec := initPodSpecPatchForTest(t, containerSpec, componentSpec, executorInput, taskCfg)
 
-	err = extendPodSpecPatch(
+	err := extendPodSpecPatch(
 		newTestLoggerContext(t),
 		podSpec,
 		opts,
@@ -1902,48 +1918,14 @@ func Test_initPodSpecPatch_TaskConfig_Affinity_NodeSelector_Tolerations_ApplyAnd
 	assert.Nil(t, err)
 
 	assert.Equal(t, map[string]string{"disktype": "ssd"}, podSpec.NodeSelector)
-	if assert.Len(t, podSpec.Tolerations, 1) {
-		assert.Equal(t, "example-key", podSpec.Tolerations[0].Key)
-		assert.Equal(t, k8score.TaintEffect("NoExecute"), podSpec.Tolerations[0].Effect)
-		if assert.NotNil(t, podSpec.Tolerations[0].TolerationSeconds) {
-			assert.Equal(t, int64(3600), *podSpec.Tolerations[0].TolerationSeconds)
-		}
-	}
+	assertExampleToleration(t, podSpec.Tolerations)
 
-	if assert.NotNil(t, podSpec.Affinity) && assert.NotNil(t, podSpec.Affinity.NodeAffinity) {
-		prefs := podSpec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution
-		if assert.NotEmpty(t, prefs) {
-			assert.Equal(t, int32(100), prefs[0].Weight)
-			if assert.NotEmpty(t, prefs[0].Preference.MatchExpressions) {
-				expr := prefs[0].Preference.MatchExpressions[0]
-				assert.Equal(t, "zone", expr.Key)
-				assert.Equal(t, k8score.NodeSelectorOpIn, expr.Operator)
-				assert.Equal(t, []string{"us-west-1"}, expr.Values)
-			}
-		}
-	}
+	assertPreferredZoneAffinity(t, podSpec.Affinity)
 
 	assert.Equal(t, map[string]string{"disktype": "ssd"}, taskCfg.NodeSelector)
-	if assert.Len(t, taskCfg.Tolerations, 1) {
-		assert.Equal(t, "example-key", taskCfg.Tolerations[0].Key)
-		assert.Equal(t, k8score.TaintEffect("NoExecute"), taskCfg.Tolerations[0].Effect)
-		if assert.NotNil(t, taskCfg.Tolerations[0].TolerationSeconds) {
-			assert.Equal(t, int64(3600), *taskCfg.Tolerations[0].TolerationSeconds)
-		}
-	}
+	assertExampleToleration(t, taskCfg.Tolerations)
 
-	if assert.NotNil(t, taskCfg.Affinity) && assert.NotNil(t, taskCfg.Affinity.NodeAffinity) {
-		prefs := taskCfg.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution
-		if assert.NotEmpty(t, prefs) {
-			assert.Equal(t, int32(100), prefs[0].Weight)
-			if assert.NotEmpty(t, prefs[0].Preference.MatchExpressions) {
-				expr := prefs[0].Preference.MatchExpressions[0]
-				assert.Equal(t, "zone", expr.Key)
-				assert.Equal(t, k8score.NodeSelectorOpIn, expr.Operator)
-				assert.Equal(t, []string{"us-west-1"}, expr.Values)
-			}
-		}
-	}
+	assertPreferredZoneAffinity(t, taskCfg.Affinity)
 }
 
 func Test_initPodSpecPatch_mlPipelineServerConfig(t *testing.T) {
@@ -2301,71 +2283,73 @@ func TestApplyParentPluginCustomProperties_NoCustomProperties(t *testing.T) {
 	assert.Nil(t, recorder.appliedProperties)
 }
 
-func TestContainer_PluginLifecycle_PostStartErrorEndsOnce(t *testing.T) {
+// setupPluginLifecycleOptions builds the container options for the create-dataset
+// task and pops that task when the test ends.
+func setupPluginLifecycleOptions(t *testing.T) (*TestContext, common.Options) {
+	t.Helper()
 	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/cache_test.yaml")
 	require.NoError(t, tc.Push("create-dataset"))
-	defer func() {
+	t.Cleanup(func() {
 		_, ok := tc.Pop()
 		require.True(t, ok)
-	}()
+	})
 
 	taskSpec := tc.GetLast().GetTaskSpec()
 	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
 	require.NoError(t, err)
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
-	recorder := &recordingDispatcher{envErr: fmt.Errorf("env inject failed")}
-	opts.PluginDispatcher = recorder
-
-	_, err = Container(context.Background(), opts, tc.ClientManager)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "env inject failed")
-	assert.Equal(t, 1, recorder.startCount)
-	assert.Equal(t, 1, recorder.endCount)
-	require.Len(t, recorder.endStates, 1)
-	assert.Equal(t, apiv2.PipelineTask_FAILED, recorder.endStates[0])
+	return tc, tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
 }
 
-func TestContainer_PluginLifecycle_SuccessfulHandoffLeavesOpen(t *testing.T) {
-	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/cache_test.yaml")
-	require.NoError(t, tc.Push("create-dataset"))
-	defer func() {
-		_, ok := tc.Pop()
-		require.True(t, ok)
-	}()
-
-	taskSpec := tc.GetLast().GetTaskSpec()
-	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-	require.NoError(t, err)
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
+// runContainerWithRecordingDispatcher runs the container driver with a fresh
+// recording plugin dispatcher and requires it to return an execution.
+func runContainerWithRecordingDispatcher(t *testing.T, tc *TestContext, opts common.Options) (*Execution, *recordingDispatcher) {
+	t.Helper()
 	recorder := &recordingDispatcher{}
 	opts.PluginDispatcher = recorder
 
 	execution, err := Container(context.Background(), opts, tc.ClientManager)
 	require.NoError(t, err)
 	require.NotNil(t, execution)
+	return execution, recorder
+}
+
+// assertPluginLifecycleEndedOnce asserts the plugin task started once and ended
+// once with the given state.
+func assertPluginLifecycleEndedOnce(t *testing.T, recorder *recordingDispatcher, state apiv2.PipelineTask_TaskState) {
+	t.Helper()
+	assert.Equal(t, 1, recorder.startCount)
+	assert.Equal(t, 1, recorder.endCount)
+	require.Len(t, recorder.endStates, 1)
+	assert.Equal(t, state, recorder.endStates[0])
+}
+
+func TestContainer_PluginLifecycle_PostStartErrorEndsOnce(t *testing.T) {
+	tc, opts := setupPluginLifecycleOptions(t)
+	recorder := &recordingDispatcher{envErr: fmt.Errorf("env inject failed")}
+	opts.PluginDispatcher = recorder
+
+	_, err := Container(context.Background(), opts, tc.ClientManager)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "env inject failed")
+	assertPluginLifecycleEndedOnce(t, recorder, apiv2.PipelineTask_FAILED)
+}
+
+func TestContainer_PluginLifecycle_SuccessfulHandoffLeavesOpen(t *testing.T) {
+	tc, opts := setupPluginLifecycleOptions(t)
+	_, recorder := runContainerWithRecordingDispatcher(t, tc, opts)
 	assert.Equal(t, 1, recorder.startCount)
 	assert.Equal(t, 0, recorder.endCount, "launcher handoff must leave plugin task open")
 }
 
 func TestContainer_PluginLifecycle_OnTaskEndErrorDoesNotPanic(t *testing.T) {
-	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/cache_test.yaml")
-	require.NoError(t, tc.Push("create-dataset"))
-	defer func() {
-		_, ok := tc.Pop()
-		require.True(t, ok)
-	}()
-
-	taskSpec := tc.GetLast().GetTaskSpec()
-	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-	require.NoError(t, err)
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
+	tc, opts := setupPluginLifecycleOptions(t)
 	recorder := &recordingDispatcher{
 		envErr: fmt.Errorf("env inject failed"),
 		endErr: fmt.Errorf("plugin end failed"),
 	}
 	opts.PluginDispatcher = recorder
 
-	_, err = Container(context.Background(), opts, tc.ClientManager)
+	_, err := Container(context.Background(), opts, tc.ClientManager)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "env inject failed", "original execution error must be preserved when end hook also fails")
 	assert.NotContains(t, err.Error(), "plugin end failed")
@@ -2374,17 +2358,8 @@ func TestContainer_PluginLifecycle_OnTaskEndErrorDoesNotPanic(t *testing.T) {
 }
 
 func TestContainer_PluginLifecycle_CacheHitEndsOnceCached(t *testing.T) {
-	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/cache_test.yaml")
-	require.NoError(t, tc.Push("create-dataset"))
-	defer func() {
-		_, ok := tc.Pop()
-		require.True(t, ok)
-	}()
-
+	tc, opts := setupPluginLifecycleOptions(t)
 	taskSpec := tc.GetLast().GetTaskSpec()
-	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-	require.NoError(t, err)
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
 	opts.Task = proto.Clone(taskSpec).(*pipelinespec.PipelineTaskSpec)
 	opts.Task.CachingOptions = &pipelinespec.PipelineTaskSpec_CachingOptions{EnableCache: true}
 
@@ -2402,18 +2377,10 @@ func TestContainer_PluginLifecycle_CacheHitEndsOnceCached(t *testing.T) {
 		&forceCacheHitAPI{API: tc.MockAPI, cachedTask: cachedTask},
 	)
 
-	recorder := &recordingDispatcher{}
-	opts.PluginDispatcher = recorder
-
-	execution, err := Container(context.Background(), opts, tc.ClientManager)
-	require.NoError(t, err)
-	require.NotNil(t, execution)
+	execution, recorder := runContainerWithRecordingDispatcher(t, tc, opts)
 	require.NotNil(t, execution.Cached)
 	assert.True(t, *execution.Cached)
-	assert.Equal(t, 1, recorder.startCount)
-	assert.Equal(t, 1, recorder.endCount)
-	require.Len(t, recorder.endStates, 1)
-	assert.Equal(t, apiv2.PipelineTask_CACHED, recorder.endStates[0])
+	assertPluginLifecycleEndedOnce(t, recorder, apiv2.PipelineTask_CACHED)
 	stored, err := tc.MockAPI.GetTask(context.Background(), &apiv2.GetTaskRequest{RunId: opts.Run.GetRunId(), TaskId: execution.TaskID})
 	require.NoError(t, err)
 	require.Equal(t, cachedTask.GetTaskId(), stored.GetCachedTaskId())
@@ -2434,47 +2401,20 @@ func (f *forceCacheHitAPI) FindCachedTask(
 }
 
 func TestContainer_PluginLifecycle_SkippedEndsOnce(t *testing.T) {
-	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/cache_test.yaml")
-	require.NoError(t, tc.Push("create-dataset"))
-	defer func() {
-		_, ok := tc.Pop()
-		require.True(t, ok)
-	}()
-
+	tc, opts := setupPluginLifecycleOptions(t)
 	taskSpec := tc.GetLast().GetTaskSpec()
-	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-	require.NoError(t, err)
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
 	opts.Task = proto.Clone(taskSpec).(*pipelinespec.PipelineTaskSpec)
 	opts.Task.TriggerPolicy = &pipelinespec.PipelineTaskSpec_TriggerPolicy{
 		Condition: "false",
 	}
-	recorder := &recordingDispatcher{}
-	opts.PluginDispatcher = recorder
-
-	execution, err := Container(context.Background(), opts, tc.ClientManager)
-	require.NoError(t, err)
-	require.NotNil(t, execution)
+	execution, recorder := runContainerWithRecordingDispatcher(t, tc, opts)
 	require.NotNil(t, execution.Condition)
 	assert.False(t, *execution.Condition)
-	assert.Equal(t, 1, recorder.startCount)
-	assert.Equal(t, 1, recorder.endCount)
-	require.Len(t, recorder.endStates, 1)
-	assert.Equal(t, apiv2.PipelineTask_SKIPPED, recorder.endStates[0])
+	assertPluginLifecycleEndedOnce(t, recorder, apiv2.PipelineTask_SKIPPED)
 }
 
 func TestContainer_PluginLifecycle_PreStartFailureDoesNotCallEnd(t *testing.T) {
-	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/cache_test.yaml")
-	require.NoError(t, tc.Push("create-dataset"))
-	defer func() {
-		_, ok := tc.Pop()
-		require.True(t, ok)
-	}()
-
-	taskSpec := tc.GetLast().GetTaskSpec()
-	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-	require.NoError(t, err)
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
+	tc, opts := setupPluginLifecycleOptions(t)
 	recorder := &recordingDispatcher{}
 	opts.PluginDispatcher = recorder
 
@@ -2484,24 +2424,14 @@ func TestContainer_PluginLifecycle_PreStartFailureDoesNotCallEnd(t *testing.T) {
 	})
 	tc.ClientManager = clientmanager.NewFakeClientManager(k8sClient, tc.MockAPI)
 
-	_, err = Container(context.Background(), opts, tc.ClientManager)
+	_, err := Container(context.Background(), opts, tc.ClientManager)
 	require.Error(t, err)
 	assert.Equal(t, 0, recorder.startCount, "OnTaskStart should not run before plugin start")
 	assert.Equal(t, 0, recorder.endCount, "OnTaskEnd should not run when start never ran")
 }
 
 func TestContainer_PluginLifecycle_CustomPropertiesSetOnTask(t *testing.T) {
-	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/cache_test.yaml")
-	require.NoError(t, tc.Push("create-dataset"))
-	defer func() {
-		_, ok := tc.Pop()
-		require.True(t, ok)
-	}()
-
-	taskSpec := tc.GetLast().GetTaskSpec()
-	kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(tc.GetLast().GetComponentSpec(), tc.PlatformSpec)
-	require.NoError(t, err)
-	opts := tc.setupContainerOptions(tc.RootTask, taskSpec, kubernetesExecutorConfig)
+	tc, opts := setupPluginLifecycleOptions(t)
 	recorder := &recordingDispatcher{}
 	opts.PluginDispatcher = recorder
 

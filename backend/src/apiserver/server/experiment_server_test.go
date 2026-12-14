@@ -41,6 +41,32 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 )
 
+// newFakeExperimentServerForTest returns an ExperimentServer backed by a fresh fake
+// resource manager, along with that resource manager.
+func newFakeExperimentServerForTest() (*ExperimentServer, *resource.ResourceManager) {
+	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	return createExperimentServer(resourceManager), resourceManager
+}
+
+// iapUserContextForTest returns a context carrying the IAP identity header for user.
+func iapUserContextForTest(user string) context.Context {
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + user})
+	return metadata.NewIncomingContext(context.Background(), md)
+}
+
+// assertUnauthorizedForTestUser asserts that err is a permission denied error for
+// user@google.com, using the given status prefix (e.g. "PermissionDenied").
+func assertUnauthorizedForTestUser(t *testing.T, err error, prefix string) {
+	t.Helper()
+	assert.NotNil(t, err)
+	assert.Contains(
+		t,
+		err.Error(),
+		prefix+": User 'user@google.com' is not authorized with reason: this is not allowed",
+	)
+}
+
 func createExperimentServer(resourceManager *resource.ResourceManager) *ExperimentServer {
 	return &ExperimentServer{
 		BaseExperimentServer: &BaseExperimentServer{
@@ -171,12 +197,7 @@ func TestCreateExperiment_Unauthorized(t *testing.T) {
 	}
 
 	_, err := server.CreateExperiment(ctx, &apiV2.CreateExperimentRequest{Experiment: experiment})
-	assert.NotNil(t, err)
-	assert.Contains(
-		t,
-		err.Error(),
-		"ermissionDenied: User 'user@google.com' is not authorized with reason: this is not allowed",
-	)
+	assertUnauthorizedForTestUser(t, err, "ermissionDenied")
 }
 
 func TestCreateExperiment_Multiuser(t *testing.T) {
@@ -300,23 +321,15 @@ func TestGetExperiment_Unauthorized(t *testing.T) {
 	server := createExperimentServer(manager)
 
 	_, err := server.GetExperiment(ctx, &apiV2.GetExperimentRequest{ExperimentId: experiment.UUID})
-	assert.NotNil(t, err)
-	assert.Contains(
-		t,
-		err.Error(),
-		"PermissionDenied: User 'user@google.com' is not authorized with reason: this is not allowed",
-	)
+	assertUnauthorizedForTestUser(t, err, "PermissionDenied")
 }
 
 func TestGetExperiment_Multiuser(t *testing.T) {
 	viper.Set(common.MultiUserMode, "true")
 	defer viper.Set(common.MultiUserMode, "false")
-	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
-	ctx := metadata.NewIncomingContext(context.Background(), md)
+	ctx := iapUserContextForTest("user@google.com")
 
-	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
-	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
-	server := createExperimentServer(resourceManager)
+	server, _ := newFakeExperimentServerForTest()
 	experiment := &apiV2.Experiment{
 		DisplayName: "exp1",
 		Description: "first experiment",
@@ -468,24 +481,16 @@ func TestListExperiments_Unauthorized(t *testing.T) {
 
 	server := createExperimentServer(manager)
 	_, err := server.ListExperiments(ctx, &apiV2.ListExperimentsRequest{Namespace: "ns1"})
-	assert.NotNil(t, err)
-	assert.Contains(
-		t,
-		err.Error(),
-		"PermissionDenied: User 'user@google.com' is not authorized with reason: this is not allowed",
-	)
+	assertUnauthorizedForTestUser(t, err, "PermissionDenied")
 }
 
 func TestListExperiments_Multiuser_NoDefault(t *testing.T) {
 	viper.Set(common.MultiUserMode, "true")
 	defer viper.Set(common.MultiUserMode, "false")
 
-	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
-	ctx := metadata.NewIncomingContext(context.Background(), md)
+	ctx := iapUserContextForTest("user@google.com")
 
-	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
-	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
-	server := createExperimentServer(resourceManager)
+	server, _ := newFakeExperimentServerForTest()
 	experiment := &apiV2.Experiment{
 		DisplayName: "exp1",
 		Description: "first experiment",
@@ -574,12 +579,9 @@ func TestDeleteExperiments_SingleUser(t *testing.T) {
 func TestDeleteExperiments_MultiUser(t *testing.T) {
 	viper.Set(common.MultiUserMode, "true")
 	defer viper.Set(common.MultiUserMode, "false")
-	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
-	ctx := metadata.NewIncomingContext(context.Background(), md)
+	ctx := iapUserContextForTest("user@google.com")
 
-	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
-	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
-	server := createExperimentServer(resourceManager)
+	server, _ := newFakeExperimentServerForTest()
 	experiment := &apiV2.Experiment{DisplayName: "ex1", Description: "first experiment", Namespace: "ns1"}
 	resultExperiment, err := server.CreateExperiment(ctx, &apiV2.CreateExperimentRequest{Experiment: experiment})
 	assert.Nil(t, err)

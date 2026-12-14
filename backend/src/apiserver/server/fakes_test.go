@@ -128,7 +128,14 @@ func initWithExperimentAndPipelineVersion(t *testing.T) (*resource.FakeClientMan
 
 func initWithOneTimeRun(t *testing.T) (*resource.FakeClientManager, *resource.ResourceManager, *model.Run) {
 	clientManager, manager, exp := initWithExperiment(t)
+	runDetail := createOneTimeRunInExperimentForTest(t, manager, exp)
+	return clientManager, manager, runDetail
+}
 
+// createOneTimeRunInExperimentForTest creates a one-time run "run1" in exp using the
+// multi-user-aware context (IAP identity header only when multi-user mode is enabled).
+func createOneTimeRunInExperimentForTest(t *testing.T, manager *resource.ResourceManager, exp *model.Experiment) *model.Run {
+	t.Helper()
 	ctx := context.Background()
 	if common.IsMultiUserMode() {
 		md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
@@ -139,7 +146,7 @@ func initWithOneTimeRun(t *testing.T) (*resource.FakeClientManager, *resource.Re
 	assert.Nil(t, err)
 	runDetail, err := manager.CreateRun(ctx, modelRun)
 	assert.Nil(t, err)
-	return clientManager, manager, runDetail
+	return runDetail
 }
 
 // initWithOneTimeRunV2 is the same as initWithOneTimeRun, but uses the V2 fake client manager
@@ -162,16 +169,7 @@ func initWithOneTimeRunV2(t *testing.T) (*resource.FakeClientManager, *resource.
 	exp, err := resourceManager.CreateExperiment(modelExperiment)
 	assert.Nil(t, err)
 
-	ctx := context.Background()
-	if common.IsMultiUserMode() {
-		md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
-		ctx = metadata.NewIncomingContext(context.Background(), md)
-	}
-	apiRun := &apiv2.Run{DisplayName: "run1", ExperimentId: exp.UUID, PipelineSource: &apiv2.Run_PipelineSpec{PipelineSpec: mustTestPipelineSpec(t)}}
-	modelRun, err := toModelRun(apiRun)
-	assert.Nil(t, err)
-	runDetail, err := resourceManager.CreateRun(ctx, modelRun)
-	assert.Nil(t, err)
+	runDetail := createOneTimeRunInExperimentForTest(t, resourceManager, exp)
 	return clientManager, resourceManager, runDetail
 }
 

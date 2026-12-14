@@ -77,6 +77,25 @@ func (h *FakeEventHandler) AddEventHandler(handler cache.ResourceEventHandler) (
 	return NewFakeResourceEventHandlerRegistration(), nil
 }
 
+// processAddedWorkflow builds a persistence worker over the given fake clients,
+// delivers an add event for workflow and processes one work item.
+func processAddedWorkflow(t *testing.T, workflow *util.Workflow, workflowClient *client.WorkflowClientFake, pipelineClient *client.PipelineClientFake) *PersistenceWorker {
+	t.Helper()
+	saver := NewWorkflowSaver(workflowClient, pipelineClient, 100)
+	eventHandler := NewFakeEventHandler()
+	worker, err := NewPersistenceWorker(
+		util.NewFakeTimeForEpoch(),
+		"PERSISTENCE_WORKER",
+		eventHandler,
+		false,
+		saver)
+	require.NoError(t, err)
+
+	eventHandler.handler.OnAdd(workflow, true)
+	worker.processNextWorkItem()
+	return worker
+}
+
 func TestPersistenceWorker_Success(t *testing.T) {
 	// Set up workflow client
 	workflow := util.NewWorkflow(&workflowapi.Workflow{
@@ -92,20 +111,8 @@ func TestPersistenceWorker_Success(t *testing.T) {
 	// Set up pipeline client
 	pipelineClient := client.NewPipelineClientFake()
 
-	// Set up persistence worker
-	saver := NewWorkflowSaver(workflowClient, pipelineClient, 100)
-	eventHandler := NewFakeEventHandler()
-	worker, err := NewPersistenceWorker(
-		util.NewFakeTimeForEpoch(),
-		"PERSISTENCE_WORKER",
-		eventHandler,
-		false,
-		saver)
-	require.NoError(t, err)
-
 	// Test
-	eventHandler.handler.OnAdd(workflow, true)
-	worker.processNextWorkItem()
+	worker := processAddedWorkflow(t, workflow, workflowClient, pipelineClient)
 	assert.Equal(t, workflow, pipelineClient.GetWorkflow("MY_NAMESPACE", "MY_NAME"))
 	assert.Equal(t, 0, worker.Len())
 }
@@ -123,20 +130,8 @@ func TestPersistenceWorker_NotFoundError(t *testing.T) {
 	// Set up pipeline client
 	pipelineClient := client.NewPipelineClientFake()
 
-	// Set up persistence worker
-	saver := NewWorkflowSaver(workflowClient, pipelineClient, 100)
-	eventHandler := NewFakeEventHandler()
-	worker, err := NewPersistenceWorker(
-		util.NewFakeTimeForEpoch(),
-		"PERSISTENCE_WORKER",
-		eventHandler,
-		false,
-		saver)
-	require.NoError(t, err)
-
 	// Test
-	eventHandler.handler.OnAdd(workflow, true)
-	worker.processNextWorkItem()
+	worker := processAddedWorkflow(t, workflow, workflowClient, pipelineClient)
 	assert.Nil(t, pipelineClient.GetWorkflow("MY_NAMESPACE", "MY_NAME"))
 	assert.Equal(t, 0, worker.Len())
 }
@@ -155,20 +150,8 @@ func TestPersistenceWorker_GetWorklowError(t *testing.T) {
 	// Set up pipeline client
 	pipelineClient := client.NewPipelineClientFake()
 
-	// Set up persistence worker
-	saver := NewWorkflowSaver(workflowClient, pipelineClient, 100)
-	eventHandler := NewFakeEventHandler()
-	worker, err := NewPersistenceWorker(
-		util.NewFakeTimeForEpoch(),
-		"PERSISTENCE_WORKER",
-		eventHandler,
-		false,
-		saver)
-	require.NoError(t, err)
-
 	// Test
-	eventHandler.handler.OnAdd(workflow, true)
-	worker.processNextWorkItem()
+	worker := processAddedWorkflow(t, workflow, workflowClient, pipelineClient)
 	assert.Nil(t, pipelineClient.GetWorkflow("MY_NAMESPACE", "MY_NAME"))
 	assert.Equal(t, 1, worker.Len())
 }
@@ -190,20 +173,8 @@ func TestPersistenceWorker_ReportWorkflowRetryableError(t *testing.T) {
 	pipelineClient.SetError(util.NewCustomError(fmt.Errorf("Error"), util.CUSTOM_CODE_TRANSIENT,
 		"My Retriable Error"))
 
-	// Set up persistence worker
-	saver := NewWorkflowSaver(workflowClient, pipelineClient, 100)
-	eventHandler := NewFakeEventHandler()
-	worker, err := NewPersistenceWorker(
-		util.NewFakeTimeForEpoch(),
-		"PERSISTENCE_WORKER",
-		eventHandler,
-		false,
-		saver)
-	require.NoError(t, err)
-
 	// Test
-	eventHandler.handler.OnAdd(workflow, true)
-	worker.processNextWorkItem()
+	worker := processAddedWorkflow(t, workflow, workflowClient, pipelineClient)
 	assert.Nil(t, pipelineClient.GetWorkflow("MY_NAMESPACE", "MY_NAME"))
 	assert.Equal(t, 1, worker.Len())
 }
@@ -224,20 +195,8 @@ func TestPersistenceWorker_ReportWorkflowNonRetryableError(t *testing.T) {
 	pipelineClient.SetError(util.NewCustomError(fmt.Errorf("Error"), util.CUSTOM_CODE_PERMANENT,
 		"My Permanent Error"))
 
-	// Set up peristence worker
-	saver := NewWorkflowSaver(workflowClient, pipelineClient, 100)
-	eventHandler := NewFakeEventHandler()
-	worker, err := NewPersistenceWorker(
-		util.NewFakeTimeForEpoch(),
-		"PERSISTENCE_WORKER",
-		eventHandler,
-		false,
-		saver)
-	require.NoError(t, err)
-
 	// Test
-	eventHandler.handler.OnAdd(workflow, true)
-	worker.processNextWorkItem()
+	worker := processAddedWorkflow(t, workflow, workflowClient, pipelineClient)
 	assert.Nil(t, pipelineClient.GetWorkflow("MY_NAMESPACE", "MY_NAME"))
 	assert.Equal(t, 0, worker.Len())
 }

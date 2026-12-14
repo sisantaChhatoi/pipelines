@@ -16,6 +16,48 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
+// newTestCacheKey returns a fresh CacheKey shared by the GenerateCacheKey and
+// fingerprint tests. Each call builds new maps and slices, so a caller that
+// mutates its copy does not affect other cases.
+func newTestCacheKey() *cachekey.CacheKey {
+	return &cachekey.CacheKey{
+		InputArtifactNames: map[string]*cachekey.ArtifactNameList{
+			"dataset_one": {ArtifactNames: []string{"1"}},
+			"dataset_two": {ArtifactNames: []string{"2"}},
+		},
+		InputParameterValues: map[string]*structpb.Value{
+			"message":   {Kind: &structpb.Value_StringValue{StringValue: "Some string value"}},
+			"num_steps": {Kind: &structpb.Value_NumberValue{NumberValue: 5}},
+		},
+		OutputArtifactsSpec: map[string]*pipelinespec.RuntimeArtifact{
+			"model": {
+				Name: "model",
+				Type: &pipelinespec.ArtifactTypeSchema{
+					Kind: &pipelinespec.ArtifactTypeSchema_InstanceSchema{InstanceSchema: "title: kfp.Model\ntype: object\nproperties:\n  framework:\n    type: string\n  framework_version:\n    type: string\n"},
+				},
+				Metadata: &structpb.Struct{
+					Fields: map[string]*structpb.Value{"name": {Kind: &structpb.Value_StringValue{StringValue: "model"}}},
+				}},
+			"metrics": {
+				Name: "metrics",
+				Type: &pipelinespec.ArtifactTypeSchema{
+					Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "kfp.Metrics"},
+				},
+				Metadata: &structpb.Struct{
+					Fields: map[string]*structpb.Value{"name": {Kind: &structpb.Value_StringValue{StringValue: "metrics"}}},
+				}},
+		},
+		OutputParametersSpec: map[string]string{
+			"output_parameter_one": "STRING",
+			"output_parameter_two": "INT",
+		},
+		ContainerSpec: &cachekey.ContainerSpec{
+			CmdArgs: []string{"sh", "ec", "test"},
+			Image:   "python:3.11",
+		},
+	}
+}
+
 func TestGenerateCacheKey(t *testing.T) {
 
 	tests := []struct {
@@ -97,42 +139,7 @@ func TestGenerateCacheKey(t *testing.T) {
 			},
 			cmdArgs: []string{"sh", "ec", "test"},
 			image:   "python:3.11",
-			want: &cachekey.CacheKey{
-				InputArtifactNames: map[string]*cachekey.ArtifactNameList{
-					"dataset_one": {ArtifactNames: []string{"1"}},
-					"dataset_two": {ArtifactNames: []string{"2"}},
-				},
-				InputParameterValues: map[string]*structpb.Value{
-					"message":   {Kind: &structpb.Value_StringValue{StringValue: "Some string value"}},
-					"num_steps": {Kind: &structpb.Value_NumberValue{NumberValue: 5}},
-				},
-				OutputArtifactsSpec: map[string]*pipelinespec.RuntimeArtifact{
-					"model": {
-						Name: "model",
-						Type: &pipelinespec.ArtifactTypeSchema{
-							Kind: &pipelinespec.ArtifactTypeSchema_InstanceSchema{InstanceSchema: "title: kfp.Model\ntype: object\nproperties:\n  framework:\n    type: string\n  framework_version:\n    type: string\n"},
-						},
-						Metadata: &structpb.Struct{
-							Fields: map[string]*structpb.Value{"name": {Kind: &structpb.Value_StringValue{StringValue: "model"}}},
-						}},
-					"metrics": {
-						Name: "metrics",
-						Type: &pipelinespec.ArtifactTypeSchema{
-							Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "kfp.Metrics"},
-						},
-						Metadata: &structpb.Struct{
-							Fields: map[string]*structpb.Value{"name": {Kind: &structpb.Value_StringValue{StringValue: "metrics"}}},
-						}},
-				},
-				OutputParametersSpec: map[string]string{
-					"output_parameter_one": "STRING",
-					"output_parameter_two": "INT",
-				},
-				ContainerSpec: &cachekey.ContainerSpec{
-					CmdArgs: []string{"sh", "ec", "test"},
-					Image:   "python:3.11",
-				},
-			},
+			want:    newTestCacheKey(),
 
 			wantErr: false,
 		},
@@ -237,42 +244,7 @@ func TestGenerateCacheKey(t *testing.T) {
 }
 
 func TestGenerateFingerPrint(t *testing.T) {
-	cacheKey := &cachekey.CacheKey{
-		InputArtifactNames: map[string]*cachekey.ArtifactNameList{
-			"dataset_one": {ArtifactNames: []string{"1"}},
-			"dataset_two": {ArtifactNames: []string{"2"}},
-		},
-		InputParameterValues: map[string]*structpb.Value{
-			"message":   {Kind: &structpb.Value_StringValue{StringValue: "Some string value"}},
-			"num_steps": {Kind: &structpb.Value_NumberValue{NumberValue: 5}},
-		},
-		OutputArtifactsSpec: map[string]*pipelinespec.RuntimeArtifact{
-			"model": {
-				Name: "model",
-				Type: &pipelinespec.ArtifactTypeSchema{
-					Kind: &pipelinespec.ArtifactTypeSchema_InstanceSchema{InstanceSchema: "title: kfp.Model\ntype: object\nproperties:\n  framework:\n    type: string\n  framework_version:\n    type: string\n"},
-				},
-				Metadata: &structpb.Struct{
-					Fields: map[string]*structpb.Value{"name": {Kind: &structpb.Value_StringValue{StringValue: "model"}}},
-				}},
-			"metrics": {
-				Name: "metrics",
-				Type: &pipelinespec.ArtifactTypeSchema{
-					Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "kfp.Metrics"},
-				},
-				Metadata: &structpb.Struct{
-					Fields: map[string]*structpb.Value{"name": {Kind: &structpb.Value_StringValue{StringValue: "metrics"}}},
-				}},
-		},
-		OutputParametersSpec: map[string]string{
-			"output_parameter_one": "STRING",
-			"output_parameter_two": "INT",
-		},
-		ContainerSpec: &cachekey.ContainerSpec{
-			CmdArgs: []string{"sh", "ec", "test"},
-			Image:   "python:3.11",
-		},
-	}
+	cacheKey := newTestCacheKey()
 	tests := []struct {
 		name        string
 		cacheKey    *cachekey.CacheKey
@@ -280,43 +252,8 @@ func TestGenerateFingerPrint(t *testing.T) {
 		fingerPrint string
 	}{
 		{
-			name: "Generated Same FingerPrint",
-			cacheKey: &cachekey.CacheKey{
-				InputArtifactNames: map[string]*cachekey.ArtifactNameList{
-					"dataset_one": {ArtifactNames: []string{"1"}},
-					"dataset_two": {ArtifactNames: []string{"2"}},
-				},
-				InputParameterValues: map[string]*structpb.Value{
-					"message":   {Kind: &structpb.Value_StringValue{StringValue: "Some string value"}},
-					"num_steps": {Kind: &structpb.Value_NumberValue{NumberValue: 5}},
-				},
-				OutputArtifactsSpec: map[string]*pipelinespec.RuntimeArtifact{
-					"model": {
-						Name: "model",
-						Type: &pipelinespec.ArtifactTypeSchema{
-							Kind: &pipelinespec.ArtifactTypeSchema_InstanceSchema{InstanceSchema: "title: kfp.Model\ntype: object\nproperties:\n  framework:\n    type: string\n  framework_version:\n    type: string\n"},
-						},
-						Metadata: &structpb.Struct{
-							Fields: map[string]*structpb.Value{"name": {Kind: &structpb.Value_StringValue{StringValue: "model"}}},
-						}},
-					"metrics": {
-						Name: "metrics",
-						Type: &pipelinespec.ArtifactTypeSchema{
-							Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "kfp.Metrics"},
-						},
-						Metadata: &structpb.Struct{
-							Fields: map[string]*structpb.Value{"name": {Kind: &structpb.Value_StringValue{StringValue: "metrics"}}},
-						}},
-				},
-				OutputParametersSpec: map[string]string{
-					"output_parameter_one": "STRING",
-					"output_parameter_two": "INT",
-				},
-				ContainerSpec: &cachekey.ContainerSpec{
-					CmdArgs: []string{"sh", "ec", "test"},
-					Image:   "python:3.11",
-				},
-			},
+			name:        "Generated Same FingerPrint",
+			cacheKey:    newTestCacheKey(),
 			wantEqual:   true,
 			fingerPrint: "b498530c9016917298999ec0b01f364a180f8a3862bea0fa672a383ca3f22e4e",
 		}, {

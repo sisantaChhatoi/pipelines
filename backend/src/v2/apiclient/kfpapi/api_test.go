@@ -26,6 +26,78 @@ func (r *recordingAPI) UpdateTask(_ context.Context, req *gc.UpdateTaskRequest) 
 	return updatedTask, nil
 }
 
+// midLeafPipelineSpec returns a root DAG with a single "mid" DAG task that
+// contains a single "leaf" task.
+func midLeafPipelineSpec() *pipelinespec.PipelineSpec {
+	return &pipelinespec.PipelineSpec{
+		Root: &pipelinespec.ComponentSpec{
+			Implementation: &pipelinespec.ComponentSpec_Dag{
+				Dag: &pipelinespec.DagSpec{
+					Tasks: map[string]*pipelinespec.PipelineTaskSpec{
+						"mid": {
+							TaskInfo:     &pipelinespec.PipelineTaskInfo{Name: "mid"},
+							ComponentRef: &pipelinespec.ComponentRef{Name: "mid-comp"},
+						},
+					},
+				},
+			},
+		},
+		Components: map[string]*pipelinespec.ComponentSpec{
+			"mid-comp": {
+				Implementation: &pipelinespec.ComponentSpec_Dag{
+					Dag: &pipelinespec.DagSpec{
+						Tasks: map[string]*pipelinespec.PipelineTaskSpec{
+							"leaf": {TaskInfo: &pipelinespec.PipelineTaskInfo{Name: "leaf"}},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+// pipelineSpecToStruct converts a PipelineSpec into the structpb.Struct form
+// accepted by updateStatuses.
+func pipelineSpecToStruct(t *testing.T, pipelineSpec *pipelinespec.PipelineSpec) *structpb.Struct {
+	t.Helper()
+	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
+	require.NoError(t, err)
+	pipelineSpecStruct := &structpb.Struct{}
+	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	return pipelineSpecStruct
+}
+
+// runUpdateStatuses registers run and its tasks with a recording mock API, runs
+// updateStatuses for task and returns the API so callers can inspect updates.
+func runUpdateStatuses(t *testing.T, run *gc.Run, pipelineSpecStruct *structpb.Struct, task *gc.PipelineTask) *recordingAPI {
+	t.Helper()
+	api := &recordingAPI{MockAPI: NewMockAPI()}
+	api.AddRun(run)
+	createRunTasks(t, api, run)
+	require.NoError(t, updateStatuses(context.Background(), run, api, pipelineSpecStruct, task))
+	return api
+}
+
+// requireUpdatedTasks asserts that exactly the given tasks were updated, in
+// order, and that each update set the given state.
+func requireUpdatedTasks(t *testing.T, api *recordingAPI, state gc.PipelineTask_TaskState, tasks ...*gc.PipelineTask) {
+	t.Helper()
+	require.Len(t, api.updatedTasks, len(tasks))
+	for i, task := range tasks {
+		require.Equal(t, task.GetTaskId(), api.updatedTasks[i].GetTaskId())
+		require.Equal(t, state, api.updatedTasks[i].GetState())
+	}
+}
+
+// createRunTasks registers every task of run with api via CreateTask.
+func createRunTasks(t *testing.T, api API, run *gc.Run) {
+	t.Helper()
+	for _, task := range run.GetTasks() {
+		_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
+		require.NoError(t, err)
+	}
+}
+
 func TestUpdateStatuses_FailsParentBeforeAllChildrenExist(t *testing.T) {
 	pipelineSpec := &pipelinespec.PipelineSpec{
 		Root: &pipelinespec.ComponentSpec{
@@ -39,10 +111,7 @@ func TestUpdateStatuses_FailsParentBeforeAllChildrenExist(t *testing.T) {
 			},
 		},
 	}
-	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineSpecStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	pipelineSpecStruct := pipelineSpecToStruct(t, pipelineSpec)
 
 	rootTask := &gc.PipelineTask{
 		TaskId:    "root-task",
@@ -64,16 +133,8 @@ func TestUpdateStatuses_FailsParentBeforeAllChildrenExist(t *testing.T) {
 		Tasks: []*gc.PipelineTask{rootTask, failedChild},
 	}
 
-	api := &recordingAPI{MockAPI: NewMockAPI()}
-	api.AddRun(run)
-	for _, task := range run.GetTasks() {
-		_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
-		require.NoError(t, err)
-	}
-	require.NoError(t, updateStatuses(context.Background(), run, api, pipelineSpecStruct, failedChild))
-	require.Len(t, api.updatedTasks, 1)
-	require.Equal(t, gc.PipelineTask_FAILED, api.updatedTasks[0].GetState())
-	require.Equal(t, rootTask.GetTaskId(), api.updatedTasks[0].GetTaskId())
+	api := runUpdateStatuses(t, run, pipelineSpecStruct, failedChild)
+	requireUpdatedTasks(t, api, gc.PipelineTask_FAILED, rootTask)
 }
 
 func TestUpdateStatuses_PropagatesFailedDespiteRunningSibling(t *testing.T) {
@@ -89,10 +150,7 @@ func TestUpdateStatuses_PropagatesFailedDespiteRunningSibling(t *testing.T) {
 			},
 		},
 	}
-	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineSpecStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	pipelineSpecStruct := pipelineSpecToStruct(t, pipelineSpec)
 
 	for _, order := range []string{"failed-first", "running-first"} {
 		t.Run(order, func(t *testing.T) {
@@ -124,50 +182,15 @@ func TestUpdateStatuses_PropagatesFailedDespiteRunningSibling(t *testing.T) {
 			}
 			run := &gc.Run{RunId: "run-mixed", Tasks: tasks}
 
-			api := &recordingAPI{MockAPI: NewMockAPI()}
-			api.AddRun(run)
-			for _, task := range run.GetTasks() {
-				_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
-				require.NoError(t, err)
-			}
-			require.NoError(t, updateStatuses(context.Background(), run, api, pipelineSpecStruct, failedChild))
-			require.Len(t, api.updatedTasks, 1)
-			require.Equal(t, rootTask.GetTaskId(), api.updatedTasks[0].GetTaskId())
-			require.Equal(t, gc.PipelineTask_FAILED, api.updatedTasks[0].GetState())
+			api := runUpdateStatuses(t, run, pipelineSpecStruct, failedChild)
+			requireUpdatedTasks(t, api, gc.PipelineTask_FAILED, rootTask)
 		})
 	}
 }
 
 func TestUpdateStatuses_PropagatesThroughNestedParentsOnce(t *testing.T) {
-	pipelineSpec := &pipelinespec.PipelineSpec{
-		Root: &pipelinespec.ComponentSpec{
-			Implementation: &pipelinespec.ComponentSpec_Dag{
-				Dag: &pipelinespec.DagSpec{
-					Tasks: map[string]*pipelinespec.PipelineTaskSpec{
-						"mid": {
-							TaskInfo:     &pipelinespec.PipelineTaskInfo{Name: "mid"},
-							ComponentRef: &pipelinespec.ComponentRef{Name: "mid-comp"},
-						},
-					},
-				},
-			},
-		},
-		Components: map[string]*pipelinespec.ComponentSpec{
-			"mid-comp": {
-				Implementation: &pipelinespec.ComponentSpec_Dag{
-					Dag: &pipelinespec.DagSpec{
-						Tasks: map[string]*pipelinespec.PipelineTaskSpec{
-							"leaf": {TaskInfo: &pipelinespec.PipelineTaskInfo{Name: "leaf"}},
-						},
-					},
-				},
-			},
-		},
-	}
-	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineSpecStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	pipelineSpec := midLeafPipelineSpec()
+	pipelineSpecStruct := pipelineSpecToStruct(t, pipelineSpec)
 
 	rootTask := &gc.PipelineTask{
 		TaskId:    "root-task",
@@ -198,18 +221,8 @@ func TestUpdateStatuses_PropagatesThroughNestedParentsOnce(t *testing.T) {
 		Tasks: []*gc.PipelineTask{rootTask, midTask, failedLeaf},
 	}
 
-	api := &recordingAPI{MockAPI: NewMockAPI()}
-	api.AddRun(run)
-	for _, task := range run.GetTasks() {
-		_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
-		require.NoError(t, err)
-	}
-	require.NoError(t, updateStatuses(context.Background(), run, api, pipelineSpecStruct, failedLeaf))
-	require.Len(t, api.updatedTasks, 2)
-	require.Equal(t, midTask.GetTaskId(), api.updatedTasks[0].GetTaskId())
-	require.Equal(t, gc.PipelineTask_FAILED, api.updatedTasks[0].GetState())
-	require.Equal(t, rootTask.GetTaskId(), api.updatedTasks[1].GetTaskId())
-	require.Equal(t, gc.PipelineTask_FAILED, api.updatedTasks[1].GetState())
+	api := runUpdateStatuses(t, run, pipelineSpecStruct, failedLeaf)
+	requireUpdatedTasks(t, api, gc.PipelineTask_FAILED, midTask, rootTask)
 }
 
 func TestUpdateStatuses_AllSucceededUpdatesParentOnce(t *testing.T) {
@@ -225,10 +238,7 @@ func TestUpdateStatuses_AllSucceededUpdatesParentOnce(t *testing.T) {
 			},
 		},
 	}
-	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineSpecStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	pipelineSpecStruct := pipelineSpecToStruct(t, pipelineSpec)
 
 	rootTask := &gc.PipelineTask{
 		TaskId:    "root-task",
@@ -254,16 +264,8 @@ func TestUpdateStatuses_AllSucceededUpdatesParentOnce(t *testing.T) {
 	}
 	run := &gc.Run{RunId: "run-success", Tasks: []*gc.PipelineTask{rootTask, childA, childB}}
 
-	api := &recordingAPI{MockAPI: NewMockAPI()}
-	api.AddRun(run)
-	for _, task := range run.GetTasks() {
-		_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
-		require.NoError(t, err)
-	}
-	require.NoError(t, updateStatuses(context.Background(), run, api, pipelineSpecStruct, childA))
-	require.Len(t, api.updatedTasks, 1)
-	require.Equal(t, rootTask.GetTaskId(), api.updatedTasks[0].GetTaskId())
-	require.Equal(t, gc.PipelineTask_SUCCEEDED, api.updatedTasks[0].GetState())
+	api := runUpdateStatuses(t, run, pipelineSpecStruct, childA)
+	requireUpdatedTasks(t, api, gc.PipelineTask_SUCCEEDED, rootTask)
 }
 
 func TestUpdateStatuses_CachedAndSkippedAggregation(t *testing.T) {
@@ -279,10 +281,7 @@ func TestUpdateStatuses_CachedAndSkippedAggregation(t *testing.T) {
 			},
 		},
 	}
-	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineSpecStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	pipelineSpecStruct := pipelineSpecToStruct(t, pipelineSpec)
 
 	runCase := func(t *testing.T, runID string, childAState, childBState, wantParentState gc.PipelineTask_TaskState, triggerChild string) {
 		rootTask := &gc.PipelineTask{
@@ -311,10 +310,7 @@ func TestUpdateStatuses_CachedAndSkippedAggregation(t *testing.T) {
 
 		api := &recordingAPI{MockAPI: NewMockAPI()}
 		api.AddRun(run)
-		for _, task := range run.GetTasks() {
-			_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
-			require.NoError(t, err)
-		}
+		createRunTasks(t, api, run)
 
 		triggerTask := childA
 		if triggerChild == "child-b" {
@@ -377,10 +373,7 @@ func TestUpdateStatuses_LoopCardinality(t *testing.T) {
 			},
 		},
 	}
-	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineSpecStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	pipelineSpecStruct := pipelineSpecToStruct(t, pipelineSpec)
 
 	iterationCount := int64(2)
 
@@ -415,18 +408,8 @@ func TestUpdateStatuses_LoopCardinality(t *testing.T) {
 		runTasks = append(runTasks, bodyChildren...)
 		run := &gc.Run{RunId: "run-loop", Tasks: runTasks}
 
-		api := &recordingAPI{MockAPI: NewMockAPI()}
-		api.AddRun(run)
-		for _, task := range run.GetTasks() {
-			_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
-			require.NoError(t, err)
-		}
-		require.NoError(t, updateStatuses(context.Background(), run, api, pipelineSpecStruct, bodyChildren[3]))
-		require.Len(t, api.updatedTasks, 2)
-		require.Equal(t, loopTask.GetTaskId(), api.updatedTasks[0].GetTaskId())
-		require.Equal(t, gc.PipelineTask_SUCCEEDED, api.updatedTasks[0].GetState())
-		require.Equal(t, rootTask.GetTaskId(), api.updatedTasks[1].GetTaskId())
-		require.Equal(t, gc.PipelineTask_SUCCEEDED, api.updatedTasks[1].GetState())
+		api := runUpdateStatuses(t, run, pipelineSpecStruct, bodyChildren[3])
+		requireUpdatedTasks(t, api, gc.PipelineTask_SUCCEEDED, loopTask, rootTask)
 	})
 
 	t.Run("only 2 children when 4 expected -> no update (still waiting)", func(t *testing.T) {
@@ -468,13 +451,7 @@ func TestUpdateStatuses_LoopCardinality(t *testing.T) {
 		}
 		run := &gc.Run{RunId: "run-loop-partial", Tasks: []*gc.PipelineTask{rootTask, loopTask, bodyChild0, bodyChild1}}
 
-		api := &recordingAPI{MockAPI: NewMockAPI()}
-		api.AddRun(run)
-		for _, task := range run.GetTasks() {
-			_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
-			require.NoError(t, err)
-		}
-		require.NoError(t, updateStatuses(context.Background(), run, api, pipelineSpecStruct, bodyChild1))
+		api := runUpdateStatuses(t, run, pipelineSpecStruct, bodyChild1)
 		require.Empty(t, api.updatedTasks, "no update expected when children < iteration_count * body_tasks")
 	})
 }
@@ -517,10 +494,7 @@ func TestUpdateStatuses_ThreeLevelPropagation(t *testing.T) {
 			},
 		},
 	}
-	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineSpecStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	pipelineSpecStruct := pipelineSpecToStruct(t, pipelineSpec)
 
 	rootTask := &gc.PipelineTask{
 		TaskId:    "root-task",
@@ -557,20 +531,9 @@ func TestUpdateStatuses_ThreeLevelPropagation(t *testing.T) {
 	}
 	run := &gc.Run{RunId: "run-3level", Tasks: []*gc.PipelineTask{rootTask, outerTask, midTask, leafTask}}
 
-	api := &recordingAPI{MockAPI: NewMockAPI()}
-	api.AddRun(run)
-	for _, task := range run.GetTasks() {
-		_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
-		require.NoError(t, err)
-	}
-	require.NoError(t, updateStatuses(context.Background(), run, api, pipelineSpecStruct, leafTask))
-	require.Len(t, api.updatedTasks, 3, "expect 3 updates: mid, outer, root")
-	require.Equal(t, midTask.GetTaskId(), api.updatedTasks[0].GetTaskId())
-	require.Equal(t, gc.PipelineTask_FAILED, api.updatedTasks[0].GetState())
-	require.Equal(t, outerTask.GetTaskId(), api.updatedTasks[1].GetTaskId())
-	require.Equal(t, gc.PipelineTask_FAILED, api.updatedTasks[1].GetState())
-	require.Equal(t, rootTask.GetTaskId(), api.updatedTasks[2].GetTaskId())
-	require.Equal(t, gc.PipelineTask_FAILED, api.updatedTasks[2].GetState())
+	api := runUpdateStatuses(t, run, pipelineSpecStruct, leafTask)
+	// expect 3 updates: mid, outer, root
+	requireUpdatedTasks(t, api, gc.PipelineTask_FAILED, midTask, outerTask, rootTask)
 }
 
 func TestUpdateStatuses_MissingParentErrors(t *testing.T) {
@@ -585,10 +548,7 @@ func TestUpdateStatuses_MissingParentErrors(t *testing.T) {
 			},
 		},
 	}
-	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineSpecStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	pipelineSpecStruct := pipelineSpecToStruct(t, pipelineSpec)
 
 	missingParentID := "nonexistent-parent"
 	child := &gc.PipelineTask{
@@ -602,7 +562,7 @@ func TestUpdateStatuses_MissingParentErrors(t *testing.T) {
 
 	api := &recordingAPI{MockAPI: NewMockAPI()}
 	api.AddRun(run)
-	_, err = api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: child, RunId: run.GetRunId()})
+	_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: child, RunId: run.GetRunId()})
 	require.NoError(t, err)
 
 	err = updateStatuses(context.Background(), run, api, pipelineSpecStruct, child)
@@ -658,35 +618,8 @@ func (f *failingUpdateTaskAPI) GetRun(_ context.Context, req *gc.GetRunRequest) 
 }
 
 func TestUpdateStatuses_RefreshOrUpdateFailure(t *testing.T) {
-	pipelineSpec := &pipelinespec.PipelineSpec{
-		Root: &pipelinespec.ComponentSpec{
-			Implementation: &pipelinespec.ComponentSpec_Dag{
-				Dag: &pipelinespec.DagSpec{
-					Tasks: map[string]*pipelinespec.PipelineTaskSpec{
-						"mid": {
-							TaskInfo:     &pipelinespec.PipelineTaskInfo{Name: "mid"},
-							ComponentRef: &pipelinespec.ComponentRef{Name: "mid-comp"},
-						},
-					},
-				},
-			},
-		},
-		Components: map[string]*pipelinespec.ComponentSpec{
-			"mid-comp": {
-				Implementation: &pipelinespec.ComponentSpec_Dag{
-					Dag: &pipelinespec.DagSpec{
-						Tasks: map[string]*pipelinespec.PipelineTaskSpec{
-							"leaf": {TaskInfo: &pipelinespec.PipelineTaskInfo{Name: "leaf"}},
-						},
-					},
-				},
-			},
-		},
-	}
-	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineSpecStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	pipelineSpec := midLeafPipelineSpec()
+	pipelineSpecStruct := pipelineSpecToStruct(t, pipelineSpec)
 
 	rootTask := &gc.PipelineTask{
 		TaskId:    "root-task",
@@ -716,17 +649,14 @@ func TestUpdateStatuses_RefreshOrUpdateFailure(t *testing.T) {
 
 	mockAPI := NewMockAPI()
 	mockAPI.AddRun(run)
-	for _, task := range run.GetTasks() {
-		_, err := mockAPI.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
-		require.NoError(t, err)
-	}
+	createRunTasks(t, mockAPI, run)
 
 	api := &failingGetRunRecordingAPI{
 		MockAPI:           mockAPI,
 		failAfterNUpdates: 1,
 	}
 
-	err = updateStatuses(context.Background(), run, api, pipelineSpecStruct, leafTask)
+	err := updateStatuses(context.Background(), run, api, pipelineSpecStruct, leafTask)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "simulated GetRun failure")
 	require.Len(t, api.updatedTasks, 1, "first parent should have been updated before failure")
@@ -734,35 +664,8 @@ func TestUpdateStatuses_RefreshOrUpdateFailure(t *testing.T) {
 }
 
 func TestUpdateStatuses_UpdateTaskFailureStopsWithoutRefresh(t *testing.T) {
-	pipelineSpec := &pipelinespec.PipelineSpec{
-		Root: &pipelinespec.ComponentSpec{
-			Implementation: &pipelinespec.ComponentSpec_Dag{
-				Dag: &pipelinespec.DagSpec{
-					Tasks: map[string]*pipelinespec.PipelineTaskSpec{
-						"mid": {
-							TaskInfo:     &pipelinespec.PipelineTaskInfo{Name: "mid"},
-							ComponentRef: &pipelinespec.ComponentRef{Name: "mid-comp"},
-						},
-					},
-				},
-			},
-		},
-		Components: map[string]*pipelinespec.ComponentSpec{
-			"mid-comp": {
-				Implementation: &pipelinespec.ComponentSpec_Dag{
-					Dag: &pipelinespec.DagSpec{
-						Tasks: map[string]*pipelinespec.PipelineTaskSpec{
-							"leaf": {TaskInfo: &pipelinespec.PipelineTaskInfo{Name: "leaf"}},
-						},
-					},
-				},
-			},
-		},
-	}
-	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineSpecStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	pipelineSpec := midLeafPipelineSpec()
+	pipelineSpecStruct := pipelineSpecToStruct(t, pipelineSpec)
 
 	rootTask := &gc.PipelineTask{
 		TaskId:    "root-task",
@@ -792,13 +695,10 @@ func TestUpdateStatuses_UpdateTaskFailureStopsWithoutRefresh(t *testing.T) {
 
 	mockAPI := NewMockAPI()
 	mockAPI.AddRun(run)
-	for _, task := range run.GetTasks() {
-		_, err := mockAPI.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
-		require.NoError(t, err)
-	}
+	createRunTasks(t, mockAPI, run)
 
 	api := &failingUpdateTaskAPI{MockAPI: mockAPI}
-	err = updateStatuses(context.Background(), run, api, pipelineSpecStruct, leafTask)
+	err := updateStatuses(context.Background(), run, api, pipelineSpecStruct, leafTask)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "simulated UpdateTask failure")
 	require.Equal(t, 1, api.updateAttempts, "should stop after the first UpdateTask failure")
@@ -834,10 +734,7 @@ func TestUpdateStatuses_ZeroIterationSkippedLoopPropagatesToRoot(t *testing.T) {
 			},
 		},
 	}
-	pipelineSpecJSON, err := protojson.Marshal(pipelineSpec)
-	require.NoError(t, err)
-	pipelineSpecStruct := &structpb.Struct{}
-	require.NoError(t, protojson.Unmarshal(pipelineSpecJSON, pipelineSpecStruct))
+	pipelineSpecStruct := pipelineSpecToStruct(t, pipelineSpec)
 
 	zeroIterations := int64(0)
 	rootTask := &gc.PipelineTask{
@@ -862,14 +759,7 @@ func TestUpdateStatuses_ZeroIterationSkippedLoopPropagatesToRoot(t *testing.T) {
 	}
 	run := &gc.Run{RunId: "run-zero-iter", Tasks: []*gc.PipelineTask{rootTask, loopTask}}
 
-	api := &recordingAPI{MockAPI: NewMockAPI()}
-	api.AddRun(run)
-	for _, task := range run.GetTasks() {
-		_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: task, RunId: run.GetRunId()})
-		require.NoError(t, err)
-	}
-	require.NoError(t, updateStatuses(context.Background(), run, api, pipelineSpecStruct, loopTask))
-	require.Len(t, api.updatedTasks, 1, "expect exactly one root update; loop is already terminal")
-	require.Equal(t, rootTask.GetTaskId(), api.updatedTasks[0].GetTaskId())
-	require.Equal(t, gc.PipelineTask_SKIPPED, api.updatedTasks[0].GetState())
+	api := runUpdateStatuses(t, run, pipelineSpecStruct, loopTask)
+	// expect exactly one root update; loop is already terminal
+	requireUpdatedTasks(t, api, gc.PipelineTask_SKIPPED, rootTask)
 }
