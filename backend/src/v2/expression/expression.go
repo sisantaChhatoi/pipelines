@@ -70,19 +70,25 @@ func New() (*Expr, error) {
 	return &Expr{selectEnv: selectEnv, conditionEnv: conditionEnv}, nil
 }
 
-// Select from a protobuf.Value using a CEL expression.
-// Fields of protobuf.Value can be directly referenced in the select expression.
-func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
-	ast, issues := e.selectEnv.Compile(expr)
+// compileProgram compiles expr in env and returns a program that has the
+// parseJson function available.
+func compileProgram(env *cel.Env, expr string) (cel.Program, error) {
+	ast, issues := env.Compile(expr)
 	if issues != nil && issues.Err() != nil {
 		return nil, issues.Err()
 	}
-	program, err := e.selectEnv.Program(ast, cel.Functions(
+	return env.Program(ast, cel.Functions(
 		&functions.Overload{
 			Operator: parseJsonCelOverloadID,
 			Unary:    celParseJson,
 		},
 	))
+}
+
+// Select from a protobuf.Value using a CEL expression.
+// Fields of protobuf.Value can be directly referenced in the select expression.
+func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
+	program, err := compileProgram(e.selectEnv, expr)
 	if err != nil {
 		return nil, err
 	}
@@ -132,16 +138,7 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 // * true -> run the task
 // * false -> skip the task
 func (e *Expr) Condition(input *pipelinespec.ExecutorInput, condition string) (bool, error) {
-	ast, issues := e.conditionEnv.Compile(condition)
-	if issues != nil && issues.Err() != nil {
-		return false, issues.Err()
-	}
-	program, err := e.conditionEnv.Program(ast, cel.Functions(
-		&functions.Overload{
-			Operator: parseJsonCelOverloadID,
-			Unary:    celParseJson,
-		},
-	))
+	program, err := compileProgram(e.conditionEnv, condition)
 	if err != nil {
 		return false, err
 	}

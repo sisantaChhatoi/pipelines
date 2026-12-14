@@ -219,20 +219,17 @@ func driverAPIClientConfig(agent *agentClients, args driverapi.DriverPluginArgs,
 // apiClientConfig builds settings for this invocation without changing process env.
 func apiClientConfig(args driverapi.DriverPluginArgs) *apiclient.Config {
 	cfg := apiclient.FromEnvWithEndpointOverride(args.MlPipelineServerAddress, args.MlPipelineServerPort)
-	if args.MlPipelineGRPCBackoffBaseDelay != "" {
-		cfg.BackoffBaseDelay = args.MlPipelineGRPCBackoffBaseDelay
-	}
-	if args.MlPipelineGRPCBackoffMultiplier != "" {
-		cfg.BackoffMultiplier = args.MlPipelineGRPCBackoffMultiplier
-	}
-	if args.MlPipelineGRPCBackoffJitter != "" {
-		cfg.BackoffJitter = args.MlPipelineGRPCBackoffJitter
-	}
-	if args.MlPipelineGRPCBackoffMaxDelay != "" {
-		cfg.BackoffMaxDelay = args.MlPipelineGRPCBackoffMaxDelay
-	}
-	if args.MlPipelineGRPCMinConnectTimeout != "" {
-		cfg.MinConnectTimeout = args.MlPipelineGRPCMinConnectTimeout
-	}
+	setIfNotEmpty(&cfg.BackoffBaseDelay, args.MlPipelineGRPCBackoffBaseDelay)
+	setIfNotEmpty(&cfg.BackoffMultiplier, args.MlPipelineGRPCBackoffMultiplier)
+	setIfNotEmpty(&cfg.BackoffJitter, args.MlPipelineGRPCBackoffJitter)
+	setIfNotEmpty(&cfg.BackoffMaxDelay, args.MlPipelineGRPCBackoffMaxDelay)
+	setIfNotEmpty(&cfg.MinConnectTimeout, args.MlPipelineGRPCMinConnectTimeout)
 	return cfg
+}
+
+// setIfNotEmpty overrides *dst with value unless value is empty.
+func setIfNotEmpty(dst *string, value string) {
+	if value != "" {
+		*dst = value
+	}
 }

@@ -453,23 +453,8 @@ func (s *ArtifactServer) CreateArtifactTask(ctx context.Context, request *apiv2.
 		return nil, util.NewInvalidInputError("CreateArtifactTaskRequest and artifact_task are required")
 	}
 	at := request.GetArtifactTask()
-	if at.GetArtifactId() == "" {
-		return nil, util.NewInvalidInputError("artifact_task.artifact_id is required")
-	}
-	if at.GetTaskId() == "" {
-		return nil, util.NewInvalidInputError("artifact_task.task_id is required")
-	}
-	if at.GetRunId() == "" {
-		return nil, util.NewInvalidInputError("artifact_task.run_id is required")
-	}
-	if at.GetType() == apiv2.IOType_UNSPECIFIED {
-		return nil, util.NewInvalidInputError("artifact_task.type is required")
-	}
-	if at.GetProducer() == nil {
-		return nil, util.NewInvalidInputError("artifact_task.producer is required")
-	}
-	if at.GetKey() == "" {
-		return nil, util.NewInvalidInputError("artifact_task.key is required")
+	if err := validateArtifactTaskRequiredFields(at); err != nil {
+		return nil, err
 	}
 
 	// Fetch task and artifact for validation and authorization
@@ -582,23 +567,8 @@ func (s *ArtifactServer) CreateArtifactTasksBulk(ctx context.Context, request *a
 	bulkRunID := ""
 	bulkNamespace := ""
 	for _, apiAT := range request.GetArtifactTasks() {
-		if apiAT.GetArtifactId() == "" {
-			return nil, util.NewInvalidInputError("artifact_task.artifact_id is required")
-		}
-		if apiAT.GetTaskId() == "" {
-			return nil, util.NewInvalidInputError("artifact_task.task_id is required")
-		}
-		if apiAT.GetRunId() == "" {
-			return nil, util.NewInvalidInputError("artifact_task.run_id is required")
-		}
-		if apiAT.GetType() == apiv2.IOType_UNSPECIFIED {
-			return nil, util.NewInvalidInputError("artifact_task.type is required")
-		}
-		if apiAT.GetProducer() == nil {
-			return nil, util.NewInvalidInputError("artifact_task.producer is required")
-		}
-		if apiAT.GetKey() == "" {
-			return nil, util.NewInvalidInputError("artifact_task.key is required")
+		if err := validateArtifactTaskRequiredFields(apiAT); err != nil {
+			return nil, err
 		}
 
 		// Fetch task and artifact for validation and authorization
@@ -713,16 +683,8 @@ func (s *ArtifactServer) canAccessRun(ctx context.Context, runID string, resourc
 		ctx = auth.WithRequestedRunID(ctx, runID)
 	}
 
-	if s.resourceManager.IsEmptyNamespace(resourceAttributes.Namespace) {
-		return util.NewInvalidInputError("A resource cannot have an empty namespace in multi-user mode")
-	}
-
-	resourceAttributes.Group = common.RbacPipelinesGroup
-	resourceAttributes.Version = common.RbacPipelinesVersion
-	resourceAttributes.Resource = common.RbacResourceTypeRuns
-	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
-	if err != nil {
-		return util.Wrapf(err, "Failed to access resource. Check if you have access to namespace %s", resourceAttributes.Namespace)
+	if err := s.authorizePipelinesResource(ctx, resourceAttributes, common.RbacResourceTypeRuns); err != nil {
+		return err
 	}
 	if err := auth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
 		return util.Wrapf(err, "Failed to access run %s", runID)
@@ -747,16 +709,8 @@ func (s *ArtifactServer) canAccessArtifacts(ctx context.Context, artifactID stri
 		resourceAttributes.Namespace = artifact.Namespace
 	}
 
-	if s.resourceManager.IsEmptyNamespace(resourceAttributes.Namespace) {
-		return util.NewInvalidInputError("A resource cannot have an empty namespace in multi-user mode")
-	}
-
-	resourceAttributes.Group = common.RbacPipelinesGroup
-	resourceAttributes.Version = common.RbacPipelinesVersion
-	resourceAttributes.Resource = common.RbacResourceTypeArtifacts
-	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
-	if err != nil {
-		return util.Wrapf(err, "Failed to access resource. Check if you have access to namespace %s", resourceAttributes.Namespace)
+	if err := s.authorizePipelinesResource(ctx, resourceAttributes, common.RbacResourceTypeArtifacts); err != nil {
+		return err
 	}
 	if runID, ok := auth.RequestedRunIDFromContext(ctx); ok {
 		if err := auth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
@@ -915,6 +869,46 @@ func validateOperationID(operationID string) error {
 	}
 	if strings.ContainsRune(operationID, 0) {
 		return util.NewInvalidInputError("operation_id must not contain NUL characters")
+	}
+	return nil
+}
+
+// validateArtifactTaskRequiredFields checks the fields every artifact_task must carry.
+func validateArtifactTaskRequiredFields(at *apiv2.ArtifactTask) error {
+	if at.GetArtifactId() == "" {
+		return util.NewInvalidInputError("artifact_task.artifact_id is required")
+	}
+	if at.GetTaskId() == "" {
+		return util.NewInvalidInputError("artifact_task.task_id is required")
+	}
+	if at.GetRunId() == "" {
+		return util.NewInvalidInputError("artifact_task.run_id is required")
+	}
+	if at.GetType() == apiv2.IOType_UNSPECIFIED {
+		return util.NewInvalidInputError("artifact_task.type is required")
+	}
+	if at.GetProducer() == nil {
+		return util.NewInvalidInputError("artifact_task.producer is required")
+	}
+	if at.GetKey() == "" {
+		return util.NewInvalidInputError("artifact_task.key is required")
+	}
+	return nil
+}
+
+// authorizePipelinesResource rejects empty namespaces and then authorizes the
+// request against the given pipelines-group resource type.
+func (s *ArtifactServer) authorizePipelinesResource(ctx context.Context, resourceAttributes *authorizationv1.ResourceAttributes, resource string) error {
+	if s.resourceManager.IsEmptyNamespace(resourceAttributes.Namespace) {
+		return util.NewInvalidInputError("A resource cannot have an empty namespace in multi-user mode")
+	}
+
+	resourceAttributes.Group = common.RbacPipelinesGroup
+	resourceAttributes.Version = common.RbacPipelinesVersion
+	resourceAttributes.Resource = resource
+	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
+	if err != nil {
+		return util.Wrapf(err, "Failed to access resource. Check if you have access to namespace %s", resourceAttributes.Namespace)
 	}
 	return nil
 }

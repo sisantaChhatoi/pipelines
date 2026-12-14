@@ -1075,34 +1075,7 @@ func createPVCTask(
 
 	// Ensure that we update the final task state after creation, or if we fail the procedure
 	defer func() {
-		if err != nil {
-			taskToCreate.State = apiV2.PipelineTask_FAILED
-			taskToCreate.StatusMetadata = &apiV2.PipelineTask_StatusMetadata{
-				Message: err.Error(),
-			}
-		} else if taskToCreate.State == apiV2.PipelineTask_RUNNING {
-			// K8s ops drivers do not have executors, we can mark them completed at the driver stage.
-			taskToCreate.State = apiV2.PipelineTask_SUCCEEDED
-		}
-		if taskCreated {
-			_, updateErr := clientManager.KFPAPIClient().UpdateTask(ctx, &apiV2.UpdateTaskRequest{
-				TaskId: execution.TaskID,
-				Task:   taskToCreate,
-				RunId:  taskToCreate.GetRunId(),
-			})
-			if updateErr != nil {
-				err = errors.Join(err, fmt.Errorf("failed to update task: %w", updateErr))
-			}
-		} else {
-			_, createErr := clientManager.KFPAPIClient().CreateTask(ctx, &apiV2.CreateTaskRequest{
-				Task:  taskToCreate,
-				RunId: taskToCreate.GetRunId(),
-			})
-			if createErr != nil {
-				err = errors.Join(err, fmt.Errorf("failed to create task: %w", createErr))
-			}
-		}
-		// Do not need to propagate statuses, this will be handled in the defer for Container().
+		finalizeK8sOpsTask(ctx, clientManager, execution, taskToCreate, taskCreated, &err)
 	}()
 
 	inputs := execution.ExecutorInput.Inputs
@@ -1216,44 +1189,13 @@ func createPVCTask(
 
 	// Create Initial Task. We will update the status later if
 	// anything fails, or the task successfully completes.
-	attemptPods := taskToCreate.GetPods()
-	attemptOutputs := taskToCreate.GetOutputs()
-	attemptInputs := taskToCreate.GetInputs()
-	attemptStatusMetadata := taskToCreate.GetStatusMetadata()
-	taskToCreate.State = apiV2.PipelineTask_RUNNING
-	task, err := clientManager.KFPAPIClient().CreateTask(ctx, &apiV2.CreateTaskRequest{
-		Task:  taskToCreate,
-		RunId: taskToCreate.GetRunId(),
-	})
+	task, finished, err := createInitialK8sOpsTask(ctx, clientManager, execution, taskToCreate, true, &taskCreated)
 	if err != nil {
-		err = fmt.Errorf("failed to create task: %w", err)
 		return err
 	}
-	log.Infof("Created Task: %s", task.TaskId)
-	taskCreated = true
-	execution.TaskID = task.TaskId
-	if isSuccessfulTerminalTask(task) {
-		execution.Cached = util.BoolPointer(task.GetState() == apiV2.PipelineTask_CACHED)
-		overwritePipelineTask(taskToCreate, task)
+	if finished {
 		return nil
 	}
-	updatedTask, updateErr := updateTaskAttemptLocalFieldsAfterCreate(
-		ctx,
-		clientManager.KFPAPIClient(),
-		task,
-		&apiV2.PipelineTask{
-			Pods:           attemptPods,
-			Outputs:        attemptOutputs,
-			Inputs:         attemptInputs,
-			State:          apiV2.PipelineTask_RUNNING,
-			StatusMetadata: attemptStatusMetadata,
-		},
-	)
-	if updateErr != nil {
-		err = updateErr
-		return err
-	}
-	overwritePipelineTask(taskToCreate, updatedTask)
 	if persistedPVCName, ok := taskOutputParameterValue(taskToCreate, "name"); ok && persistedPVCName != pvcName {
 		delete(execution.ExecutorInput.Inputs.ParameterValues, pvcName)
 		pvcName = persistedPVCName
@@ -1366,34 +1308,7 @@ func deletePVCTask(
 
 	// Ensure that we update the final task state after creation, or if we fail the procedure
 	defer func() {
-		if err != nil {
-			taskToCreate.State = apiV2.PipelineTask_FAILED
-			taskToCreate.StatusMetadata = &apiV2.PipelineTask_StatusMetadata{
-				Message: err.Error(),
-			}
-		} else if taskToCreate.State == apiV2.PipelineTask_RUNNING {
-			// K8s ops drivers do not have executors, we can mark them completed at the driver stage.
-			taskToCreate.State = apiV2.PipelineTask_SUCCEEDED
-		}
-		if taskCreated {
-			_, updateErr := clientManager.KFPAPIClient().UpdateTask(ctx, &apiV2.UpdateTaskRequest{
-				TaskId: execution.TaskID,
-				Task:   taskToCreate,
-				RunId:  taskToCreate.GetRunId(),
-			})
-			if updateErr != nil {
-				err = errors.Join(err, fmt.Errorf("failed to update task: %w", updateErr))
-			}
-		} else {
-			_, createErr := clientManager.KFPAPIClient().CreateTask(ctx, &apiV2.CreateTaskRequest{
-				Task:  taskToCreate,
-				RunId: taskToCreate.GetRunId(),
-			})
-			if createErr != nil {
-				err = errors.Join(err, fmt.Errorf("failed to create task: %w", createErr))
-			}
-		}
-		// Do not need to propagate statuses, this will be handled in the defer for Container().
+		finalizeK8sOpsTask(ctx, clientManager, execution, taskToCreate, taskCreated, &err)
 	}()
 
 	inputs := execution.ExecutorInput.Inputs
@@ -1409,42 +1324,13 @@ func deletePVCTask(
 
 	// Create Initial Task. We will update the status later if
 	// anything fails, or the task successfully completes.
-	attemptPods := taskToCreate.GetPods()
-	attemptInputs := taskToCreate.GetInputs()
-	attemptStatusMetadata := taskToCreate.GetStatusMetadata()
-	taskToCreate.State = apiV2.PipelineTask_RUNNING
-	task, err := clientManager.KFPAPIClient().CreateTask(ctx, &apiV2.CreateTaskRequest{
-		Task:  taskToCreate,
-		RunId: taskToCreate.GetRunId(),
-	})
+	task, finished, err := createInitialK8sOpsTask(ctx, clientManager, execution, taskToCreate, false, &taskCreated)
 	if err != nil {
-		err = fmt.Errorf("failed to create task: %w", err)
 		return err
 	}
-	log.Infof("Created Task: %s", task.TaskId)
-	taskCreated = true
-	execution.TaskID = task.TaskId
-	if isSuccessfulTerminalTask(task) {
-		execution.Cached = util.BoolPointer(task.GetState() == apiV2.PipelineTask_CACHED)
-		overwritePipelineTask(taskToCreate, task)
+	if finished {
 		return nil
 	}
-	updatedTask, updateErr := updateTaskAttemptLocalFieldsAfterCreate(
-		ctx,
-		clientManager.KFPAPIClient(),
-		task,
-		&apiV2.PipelineTask{
-			Pods:           attemptPods,
-			Inputs:         attemptInputs,
-			State:          apiV2.PipelineTask_RUNNING,
-			StatusMetadata: attemptStatusMetadata,
-		},
-	)
-	if updateErr != nil {
-		err = updateErr
-		return err
-	}
-	overwritePipelineTask(taskToCreate, updatedTask)
 	if !execution.WillTrigger() {
 		taskToCreate.State = apiV2.PipelineTask_SKIPPED
 		log.Infof("Condition not met, skipping task %s", task.TaskId)
@@ -1490,6 +1376,94 @@ func deletePVCTask(
 	}
 
 	return nil
+}
+
+// finalizeK8sOpsTask sets the final state of a K8s ops task (create/delete PVC)
+// and persists it, joining any persistence failure into *errp.
+func finalizeK8sOpsTask(
+	ctx context.Context,
+	clientManager client_manager.ClientManagerInterface,
+	execution *Execution,
+	taskToCreate *apiV2.PipelineTask,
+	taskCreated bool,
+	errp *error,
+) {
+	if *errp != nil {
+		taskToCreate.State = apiV2.PipelineTask_FAILED
+		taskToCreate.StatusMetadata = &apiV2.PipelineTask_StatusMetadata{
+			Message: (*errp).Error(),
+		}
+	} else if taskToCreate.State == apiV2.PipelineTask_RUNNING {
+		// K8s ops drivers do not have executors, we can mark them completed at the driver stage.
+		taskToCreate.State = apiV2.PipelineTask_SUCCEEDED
+	}
+	if taskCreated {
+		_, updateErr := clientManager.KFPAPIClient().UpdateTask(ctx, &apiV2.UpdateTaskRequest{
+			TaskId: execution.TaskID,
+			Task:   taskToCreate,
+			RunId:  taskToCreate.GetRunId(),
+		})
+		if updateErr != nil {
+			*errp = errors.Join(*errp, fmt.Errorf("failed to update task: %w", updateErr))
+		}
+	} else {
+		_, createErr := clientManager.KFPAPIClient().CreateTask(ctx, &apiV2.CreateTaskRequest{
+			Task:  taskToCreate,
+			RunId: taskToCreate.GetRunId(),
+		})
+		if createErr != nil {
+			*errp = errors.Join(*errp, fmt.Errorf("failed to create task: %w", createErr))
+		}
+	}
+	// Do not need to propagate statuses, this will be handled in the defer for Container().
+}
+
+// createInitialK8sOpsTask creates the initial RUNNING task and merges the
+// attempt-local fields back into taskToCreate. *created is set as soon as the
+// task exists server-side. finished is true when the created task is already in
+// a successful terminal state (e.g. cached).
+func createInitialK8sOpsTask(
+	ctx context.Context,
+	clientManager client_manager.ClientManagerInterface,
+	execution *Execution,
+	taskToCreate *apiV2.PipelineTask,
+	keepOutputs bool,
+	created *bool,
+) (task *apiV2.PipelineTask, finished bool, err error) {
+	log := driverLogger(ctx)
+	// Create Initial Task. We will update the status later if
+	// anything fails, or the task successfully completes.
+	attempt := &apiV2.PipelineTask{
+		Pods:           taskToCreate.GetPods(),
+		Inputs:         taskToCreate.GetInputs(),
+		State:          apiV2.PipelineTask_RUNNING,
+		StatusMetadata: taskToCreate.GetStatusMetadata(),
+	}
+	if keepOutputs {
+		attempt.Outputs = taskToCreate.GetOutputs()
+	}
+	taskToCreate.State = apiV2.PipelineTask_RUNNING
+	task, err = clientManager.KFPAPIClient().CreateTask(ctx, &apiV2.CreateTaskRequest{
+		Task:  taskToCreate,
+		RunId: taskToCreate.GetRunId(),
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to create task: %w", err)
+	}
+	log.Infof("Created Task: %s", task.TaskId)
+	*created = true
+	execution.TaskID = task.TaskId
+	if isSuccessfulTerminalTask(task) {
+		execution.Cached = util.BoolPointer(task.GetState() == apiV2.PipelineTask_CACHED)
+		overwritePipelineTask(taskToCreate, task)
+		return task, true, nil
+	}
+	updatedTask, updateErr := updateTaskAttemptLocalFieldsAfterCreate(ctx, clientManager.KFPAPIClient(), task, attempt)
+	if updateErr != nil {
+		return task, false, updateErr
+	}
+	overwritePipelineTask(taskToCreate, updatedTask)
+	return task, false, nil
 }
 
 func isSuccessfulTerminalTask(task *apiV2.PipelineTask) bool {

@@ -131,31 +131,9 @@ func (t *V2Spec) ScheduledWorkflow(modelJob *model.Job) (*scheduledworkflow.Sche
 		return nil, util.Wrap(err, "invalid pipeline job inputs")
 	}
 
-	// Pick out Kubernetes platform configs
-	var kubernetesSpec *pipelinespec.SinglePlatformSpec
-	if t.platformSpec != nil {
-		if _, ok := t.platformSpec.Platforms["kubernetes"]; ok {
-			kubernetesSpec = t.platformSpec.Platforms["kubernetes"]
-		}
-	}
-
-	var obj interface{}
-	if util.CurrentExecutionType() == util.ArgoWorkflow {
-		opts := &argocompiler.Options{
-			CacheDisabled:          t.templateOptions.CacheDisabled,
-			DefaultWorkspace:       t.templateOptions.DefaultWorkspace,
-			MLPipelineTLSEnabled:   t.templateOptions.MLPipelineTLSEnabled,
-			DefaultRunAsUser:       t.templateOptions.DefaultRunAsUser,
-			DefaultRunAsGroup:      t.templateOptions.DefaultRunAsGroup,
-			DefaultRunAsNonRoot:    t.templateOptions.DefaultRunAsNonRoot,
-			DefaultHostUsers:       t.templateOptions.DefaultHostUsers,
-			DefaultPVCStorageClass: t.templateOptions.DefaultPVCStorageClass,
-			TokenReviewAudience:    common.GetTokenReviewAudience(),
-		}
-		obj, err = argocompiler.Compile(job, kubernetesSpec, opts)
-	}
+	obj, err := t.compileJob(job)
 	if err != nil {
-		return nil, util.Wrap(err, "Failed to compile job")
+		return nil, err
 	}
 	// currently, there is only Argo implementation, so it's using `ArgoWorkflow` for now
 	// later on, if a new runtime support will be added, we need a way to switch/specify
@@ -189,6 +167,39 @@ func (t *V2Spec) ScheduledWorkflow(modelJob *model.Job) (*scheduledworkflow.Sche
 	scheduledWorkflow.Spec.ServiceAccount = executionSpec.ServiceAccount()
 
 	return scheduledWorkflow, nil
+}
+
+// compileJob compiles the pipeline job together with the Kubernetes platform
+// config (if any) into an execution spec object.
+func (t *V2Spec) compileJob(job *pipelinespec.PipelineJob) (interface{}, error) {
+	// Pick out Kubernetes platform configs
+	var kubernetesSpec *pipelinespec.SinglePlatformSpec
+	if t.platformSpec != nil {
+		if _, ok := t.platformSpec.Platforms["kubernetes"]; ok {
+			kubernetesSpec = t.platformSpec.Platforms["kubernetes"]
+		}
+	}
+
+	var obj interface{}
+	var err error
+	if util.CurrentExecutionType() == util.ArgoWorkflow {
+		opts := &argocompiler.Options{
+			CacheDisabled:          t.templateOptions.CacheDisabled,
+			DefaultWorkspace:       t.templateOptions.DefaultWorkspace,
+			MLPipelineTLSEnabled:   t.templateOptions.MLPipelineTLSEnabled,
+			DefaultRunAsUser:       t.templateOptions.DefaultRunAsUser,
+			DefaultRunAsGroup:      t.templateOptions.DefaultRunAsGroup,
+			DefaultRunAsNonRoot:    t.templateOptions.DefaultRunAsNonRoot,
+			DefaultHostUsers:       t.templateOptions.DefaultHostUsers,
+			DefaultPVCStorageClass: t.templateOptions.DefaultPVCStorageClass,
+			TokenReviewAudience:    common.GetTokenReviewAudience(),
+		}
+		obj, err = argocompiler.Compile(job, kubernetesSpec, opts)
+	}
+	if err != nil {
+		return nil, util.Wrap(err, "Failed to compile job")
+	}
+	return obj, nil
 }
 
 func (t *V2Spec) GetTemplateType() TemplateType {
@@ -372,31 +383,9 @@ func (t *V2Spec) RunWorkflow(modelRun *model.Run, options RunWorkflowOptions) (u
 	if err = t.validatePipelineJobInputs(job); err != nil {
 		return nil, util.Wrap(err, "invalid pipeline job inputs")
 	}
-	// Pick out Kubernetes platform configs
-	var kubernetesSpec *pipelinespec.SinglePlatformSpec
-	if t.platformSpec != nil {
-		if _, ok := t.platformSpec.Platforms["kubernetes"]; ok {
-			kubernetesSpec = t.platformSpec.Platforms["kubernetes"]
-		}
-	}
-
-	var obj interface{}
-	if util.CurrentExecutionType() == util.ArgoWorkflow {
-		opts := &argocompiler.Options{
-			CacheDisabled:          t.templateOptions.CacheDisabled,
-			DefaultWorkspace:       t.templateOptions.DefaultWorkspace,
-			MLPipelineTLSEnabled:   t.templateOptions.MLPipelineTLSEnabled,
-			DefaultRunAsUser:       t.templateOptions.DefaultRunAsUser,
-			DefaultRunAsGroup:      t.templateOptions.DefaultRunAsGroup,
-			DefaultRunAsNonRoot:    t.templateOptions.DefaultRunAsNonRoot,
-			DefaultHostUsers:       t.templateOptions.DefaultHostUsers,
-			DefaultPVCStorageClass: t.templateOptions.DefaultPVCStorageClass,
-			TokenReviewAudience:    common.GetTokenReviewAudience(),
-		}
-		obj, err = argocompiler.Compile(job, kubernetesSpec, opts)
-	}
+	obj, err := t.compileJob(job)
 	if err != nil {
-		return nil, util.Wrap(err, "Failed to compile job")
+		return nil, err
 	}
 	executionSpec, err := util.NewExecutionSpecFromInterface(util.CurrentExecutionType(), obj)
 	if err != nil {

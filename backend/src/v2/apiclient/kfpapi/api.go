@@ -329,23 +329,11 @@ func updateStatuses(ctx context.Context, run *gc.Run, kfpAPIClient API, pipeline
 		// propagation — fail-fast means some siblings may never reach a terminal
 		// state after a definitive failure.
 		if anyFailed {
-			if err := evaluateAndUpdateParentStatus(ctx, run, parentTask, kfpAPIClient); err != nil {
-				return fmt.Errorf("failed to evaluate parent task %s status: %w", parentTask.GetTaskId(), err)
-			}
-			// Stop traversal after updating a root parent to avoid a redundant
-			// second evaluation in the no-parent branch below.
-			if parentTask.ParentTaskId == nil || *parentTask.ParentTaskId == "" {
-				return nil
-			}
-			refreshedRun, err := refreshRunSnapshot(ctx, kfpAPIClient, run)
-			if err != nil {
+			var done bool
+			var err error
+			run, taskMap, currentTask, done, err = evaluateParentAndAdvance(ctx, kfpAPIClient, run, parentTask)
+			if err != nil || done {
 				return err
-			}
-			run = refreshedRun
-			taskMap = taskMapByID(run)
-			currentTask = taskMap[parentTask.GetTaskId()]
-			if currentTask == nil {
-				return fmt.Errorf("updated parent task %s not found after refresh", parentTask.GetTaskId())
 			}
 			continue
 		}
@@ -360,29 +348,41 @@ func updateStatuses(ctx context.Context, run *gc.Run, kfpAPIClient API, pipeline
 			return nil
 		}
 
-		// Evaluate and update parent's status based on its children
-		if err := evaluateAndUpdateParentStatus(ctx, run, parentTask, kfpAPIClient); err != nil {
-			return fmt.Errorf("failed to evaluate parent task %s status: %w", parentTask.GetTaskId(), err)
-		}
-		// Stop traversal after updating a root parent to avoid a redundant
-		// second evaluation in the no-parent branch below.
-		if parentTask.ParentTaskId == nil || *parentTask.ParentTaskId == "" {
-			return nil
-		}
-		refreshedRun, err := refreshRunSnapshot(ctx, kfpAPIClient, run)
-		if err != nil {
+		// Evaluate and update parent's status based on its children, then move to
+		// the parent for next iteration.
+		var done bool
+		run, taskMap, currentTask, done, err = evaluateParentAndAdvance(ctx, kfpAPIClient, run, parentTask)
+		if err != nil || done {
 			return err
-		}
-		run = refreshedRun
-		taskMap = taskMapByID(run)
-
-		// Move to the parent for next iteration
-		currentTask = taskMap[parentTask.GetTaskId()]
-		if currentTask == nil {
-			return fmt.Errorf("updated parent task %s not found after refresh", parentTask.GetTaskId())
 		}
 	}
 	return nil
+}
+
+// evaluateParentAndAdvance evaluates and updates parentTask's status, then
+// refreshes the run snapshot and returns the parent as the next current task.
+// done is true when parentTask is a root (traversal must stop).
+func evaluateParentAndAdvance(ctx context.Context, kfpAPIClient API, run *gc.Run, parentTask *gc.PipelineTask) (
+	newRun *gc.Run, taskMap map[string]*gc.PipelineTask, currentTask *gc.PipelineTask, done bool, err error,
+) {
+	if err := evaluateAndUpdateParentStatus(ctx, run, parentTask, kfpAPIClient); err != nil {
+		return run, nil, nil, false, fmt.Errorf("failed to evaluate parent task %s status: %w", parentTask.GetTaskId(), err)
+	}
+	// Stop traversal after updating a root parent to avoid a redundant
+	// second evaluation in the no-parent branch.
+	if parentTask.ParentTaskId == nil || *parentTask.ParentTaskId == "" {
+		return run, nil, nil, true, nil
+	}
+	refreshedRun, err := refreshRunSnapshot(ctx, kfpAPIClient, run)
+	if err != nil {
+		return run, nil, nil, false, err
+	}
+	taskMap = taskMapByID(refreshedRun)
+	currentTask = taskMap[parentTask.GetTaskId()]
+	if currentTask == nil {
+		return refreshedRun, taskMap, nil, false, fmt.Errorf("updated parent task %s not found after refresh", parentTask.GetTaskId())
+	}
+	return refreshedRun, taskMap, currentTask, false, nil
 }
 
 func taskMapByID(run *gc.Run) map[string]*gc.PipelineTask {

@@ -508,6 +508,25 @@ func (o *Options) AddSortingToSelect(sqlBuilder sq.SelectBuilder, quote dialect.
 		})
 	}
 
+	return o.addOrderBy(sqlBuilder, sortByFieldNameWithPrefix, keyFieldNameWithPrefix, collation)
+}
+
+// AddOrderByToSelect adds only the ORDER BY clauses from the sorting criteria,
+// without cursor WHERE clauses or LIMIT. Use this when the rows have already been
+// paged by a subquery and only need to be re-sorted for the final result set.
+func (o *Options) AddOrderByToSelect(sqlBuilder sq.SelectBuilder, quote dialect.QuoteFunction, collation string) sq.SelectBuilder {
+	if quote == nil {
+		panic("quote function must not be nil: caller must provide a dialect-aware identifier quoter")
+	}
+	sortByFieldNameWithPrefix := qualifyColumn(o.SortByFieldPrefix, o.SortBySQLColumn, quote)
+	keyFieldNameWithPrefix := qualifyColumn(o.KeyFieldPrefix, o.KeyFieldName, quote)
+
+	return o.addOrderBy(sqlBuilder, sortByFieldNameWithPrefix, keyFieldNameWithPrefix, collation)
+}
+
+// addOrderBy appends the ORDER BY clauses for the sort column and the key
+// column, both already qualified and quoted by the caller.
+func (o *Options) addOrderBy(sqlBuilder sq.SelectBuilder, sortByFieldNameWithPrefix, keyFieldNameWithPrefix, collation string) sq.SelectBuilder {
 	order := "ASC"
 	if o.IsDesc {
 		order = "DESC"
@@ -532,38 +551,6 @@ func (o *Options) AddSortingToSelect(sqlBuilder sq.SelectBuilder, quote dialect.
 		}
 	}
 
-	if o.KeyFieldName != "" {
-		sqlBuilder = sqlBuilder.OrderBy(fmt.Sprintf("%v %v", keyFieldNameWithPrefix, order))
-	}
-
-	return sqlBuilder
-}
-
-// AddOrderByToSelect adds only the ORDER BY clauses from the sorting criteria,
-// without cursor WHERE clauses or LIMIT. Use this when the rows have already been
-// paged by a subquery and only need to be re-sorted for the final result set.
-func (o *Options) AddOrderByToSelect(sqlBuilder sq.SelectBuilder, quote dialect.QuoteFunction, collation string) sq.SelectBuilder {
-	if quote == nil {
-		panic("quote function must not be nil: caller must provide a dialect-aware identifier quoter")
-	}
-	sortByFieldNameWithPrefix := qualifyColumn(o.SortByFieldPrefix, o.SortBySQLColumn, quote)
-	keyFieldNameWithPrefix := qualifyColumn(o.KeyFieldPrefix, o.KeyFieldName, quote)
-
-	order := "ASC"
-	if o.IsDesc {
-		order = "DESC"
-	}
-
-	if o.SortBySQLColumn != "" {
-		sqlBuilder = sqlBuilder.OrderBy(fmt.Sprintf("(%v IS NULL) ASC", sortByFieldNameWithPrefix))
-		_, valueIsString := o.SortByFieldValue.(string)
-		if o.SortByFieldIsString || valueIsString {
-			sortCol := lowerWithCollation(sortByFieldNameWithPrefix, collation)
-			sqlBuilder = sqlBuilder.OrderBy(fmt.Sprintf("%v %v", sortCol, order))
-		} else {
-			sqlBuilder = sqlBuilder.OrderBy(fmt.Sprintf("%v %v", sortByFieldNameWithPrefix, order))
-		}
-	}
 	if o.KeyFieldName != "" {
 		sqlBuilder = sqlBuilder.OrderBy(fmt.Sprintf("%v %v", keyFieldNameWithPrefix, order))
 	}

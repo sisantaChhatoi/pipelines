@@ -497,23 +497,15 @@ func toAPITrigger(trigger *model.Trigger) *apiv2.Trigger {
 	if trigger.Cron != nil && *trigger.Cron != "" {
 		var cronSchedule apiv2.CronSchedule
 		cronSchedule.Cron = *trigger.Cron
-		if trigger.CronScheduleStartTimeInSec != nil {
-			cronSchedule.StartTime = timestamppb.New(time.Unix(*trigger.CronScheduleStartTimeInSec, 0))
-		}
-		if trigger.CronScheduleEndTimeInSec != nil {
-			cronSchedule.EndTime = timestamppb.New(time.Unix(*trigger.CronScheduleEndTimeInSec, 0))
-		}
+		cronSchedule.StartTime = unixSecToTimestamp(trigger.CronScheduleStartTimeInSec)
+		cronSchedule.EndTime = unixSecToTimestamp(trigger.CronScheduleEndTimeInSec)
 		return &apiv2.Trigger{Trigger: &apiv2.Trigger_CronSchedule{CronSchedule: &cronSchedule}}
 	}
 	if trigger.IntervalSecond != nil && *trigger.IntervalSecond != 0 {
 		var periodicSchedule apiv2.PeriodicSchedule
 		periodicSchedule.IntervalSecond = *trigger.IntervalSecond
-		if trigger.PeriodicScheduleStartTimeInSec != nil {
-			periodicSchedule.StartTime = timestamppb.New(time.Unix(*trigger.PeriodicScheduleStartTimeInSec, 0))
-		}
-		if trigger.PeriodicScheduleEndTimeInSec != nil {
-			periodicSchedule.EndTime = timestamppb.New(time.Unix(*trigger.PeriodicScheduleEndTimeInSec, 0))
-		}
+		periodicSchedule.StartTime = unixSecToTimestamp(trigger.PeriodicScheduleStartTimeInSec)
+		periodicSchedule.EndTime = unixSecToTimestamp(trigger.PeriodicScheduleEndTimeInSec)
 		return &apiv2.Trigger{Trigger: &apiv2.Trigger_PeriodicSchedule{PeriodicSchedule: &periodicSchedule}}
 	}
 	if trigger.IntervalSecond == nil && trigger.Cron == nil {
@@ -2134,4 +2126,13 @@ func toModelPipelineNameRef(ref *apiv2.PipelineVersionReference) *model.Pipeline
 		PipelineName:        ref.GetPipelineName(),
 		PipelineVersionName: ref.GetPipelineVersionName(),
 	}
+}
+
+// unixSecToTimestamp converts unix seconds to a protobuf timestamp, or returns
+// nil when sec is nil.
+func unixSecToTimestamp(sec *int64) *timestamppb.Timestamp {
+	if sec == nil {
+		return nil
+	}
+	return timestamppb.New(time.Unix(*sec, 0))
 }

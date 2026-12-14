@@ -465,10 +465,6 @@ func (m *MockAPI) CreateArtifact(_ context.Context, req *apiv2.CreateArtifactReq
 	if req.GetReuseIfExists() {
 		for _, existing := range m.artifacts {
 			if mockArtifactsEqualForReuse(artifact, existing) {
-				taskName := ""
-				if task, exists := m.tasks[req.TaskId]; exists && task != nil {
-					taskName = task.Name
-				}
 				outputType := util.OutputIOTypeForIteration(req.IterationIndex)
 				for _, existingLink := range m.artifactTasks {
 					if existingLink.GetArtifactId() == existing.ArtifactId &&
@@ -479,24 +475,7 @@ func (m *MockAPI) CreateArtifact(_ context.Context, req *apiv2.CreateArtifactReq
 						return existing, nil
 					}
 				}
-				artifactTask := &apiv2.ArtifactTask{
-					ArtifactId: existing.ArtifactId,
-					TaskId:     req.TaskId,
-					RunId:      req.RunId,
-					Type:       outputType,
-					Key:        req.ProducerKey,
-					Producer: &apiv2.IOProducer{
-						TaskName: taskName,
-					},
-				}
-				if req.IterationIndex != nil {
-					artifactTask.Producer.Iteration = req.IterationIndex
-				}
-				if artifactTask.Id == "" {
-					id, _ := uuid.NewRandom()
-					artifactTask.Id = id.String()
-				}
-				m.artifactTasks[artifactTask.Id] = artifactTask
+				m.addOutputArtifactTask(existing.ArtifactId, req.TaskId, req.RunId, req.ProducerKey, req.IterationIndex)
 				return existing, nil
 			}
 		}
@@ -508,30 +487,36 @@ func (m *MockAPI) CreateArtifact(_ context.Context, req *apiv2.CreateArtifactReq
 	}
 	m.artifacts[artifact.ArtifactId] = artifact
 
+	m.addOutputArtifactTask(artifact.ArtifactId, req.TaskId, req.RunId, req.ProducerKey, req.IterationIndex)
+
+	return artifact, nil
+}
+
+// addOutputArtifactTask records an output ArtifactTask link between an artifact
+// and a task, assigning a random ID.
+func (m *MockAPI) addOutputArtifactTask(artifactID, taskID, runID, producerKey string, iterationIndex *int64) {
 	taskName := ""
-	if task, exists := m.tasks[req.TaskId]; exists && task != nil {
+	if task, exists := m.tasks[taskID]; exists && task != nil {
 		taskName = task.Name
 	}
 	artifactTask := &apiv2.ArtifactTask{
-		ArtifactId: artifact.ArtifactId,
-		TaskId:     req.TaskId,
-		RunId:      req.RunId,
-		Type:       util.OutputIOTypeForIteration(req.IterationIndex),
-		Key:        req.ProducerKey,
+		ArtifactId: artifactID,
+		TaskId:     taskID,
+		RunId:      runID,
+		Type:       util.OutputIOTypeForIteration(iterationIndex),
+		Key:        producerKey,
 		Producer: &apiv2.IOProducer{
 			TaskName: taskName,
 		},
 	}
-	if req.IterationIndex != nil {
-		artifactTask.Producer.Iteration = req.IterationIndex
+	if iterationIndex != nil {
+		artifactTask.Producer.Iteration = iterationIndex
 	}
 	if artifactTask.Id == "" {
 		id, _ := uuid.NewRandom()
 		artifactTask.Id = id.String()
 	}
 	m.artifactTasks[artifactTask.Id] = artifactTask
-
-	return artifact, nil
 }
 
 func mockIterationEqual(producer *apiv2.IOProducer, iterationIndex *int64) bool {
@@ -594,28 +579,7 @@ func (m *MockAPI) CreateArtifactsBulk(_ context.Context, req *apiv2.CreateArtifa
 		}
 		m.artifacts[artifact.ArtifactId] = artifact
 
-		taskName := ""
-		if task, exists := m.tasks[artifactReq.TaskId]; exists && task != nil {
-			taskName = task.Name
-		}
-		artifactTask := &apiv2.ArtifactTask{
-			ArtifactId: artifact.ArtifactId,
-			TaskId:     artifactReq.TaskId,
-			RunId:      artifactReq.RunId,
-			Type:       util.OutputIOTypeForIteration(artifactReq.IterationIndex),
-			Key:        artifactReq.ProducerKey,
-			Producer: &apiv2.IOProducer{
-				TaskName: taskName,
-			},
-		}
-		if artifactReq.IterationIndex != nil {
-			artifactTask.Producer.Iteration = artifactReq.IterationIndex
-		}
-		if artifactTask.Id == "" {
-			uuid, _ := uuid.NewRandom()
-			artifactTask.Id = uuid.String()
-		}
-		m.artifactTasks[artifactTask.Id] = artifactTask
+		m.addOutputArtifactTask(artifact.ArtifactId, artifactReq.TaskId, artifactReq.RunId, artifactReq.ProducerKey, artifactReq.IterationIndex)
 
 		response.Artifacts = append(response.Artifacts, artifact)
 	}
