@@ -38,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
@@ -139,10 +140,53 @@ func createPipelineVersion(
 	}
 }
 
-func TestPipelineVersionWebhookIntegration(t *testing.T) {
+// skipUnlessWebhookIntegration skips the test unless WEBHOOK_INTEGRATION is "true".
+func skipUnlessWebhookIntegration(t *testing.T) {
+	t.Helper()
 	if os.Getenv("WEBHOOK_INTEGRATION") != "true" {
 		t.Skip("The WEBHOOK_INTEGRATION environment variable is not set to true")
 	}
+}
+
+// kubeConfigAndScheme returns the Kubernetes config (30s timeout) and a scheme
+// that knows the v2beta1 types.
+func kubeConfigAndScheme(t *testing.T) (*rest.Config, *runtime.Scheme) {
+	t.Helper()
+	config, err := util.GetKubernetesConfig()
+	require.NoError(t, err)
+	config.Timeout = 30 * time.Second
+	scheme := runtime.NewScheme()
+	require.NoError(t, v2beta1.AddToScheme(scheme))
+	return config, scheme
+}
+
+// setPodNamespaceForTest sets POD_NAMESPACE for the test and restores it on cleanup.
+func setPodNamespaceForTest(t *testing.T, namespace string) {
+	t.Helper()
+	podNamespace := viper.Get("POD_NAMESPACE")
+	viper.Set("POD_NAMESPACE", namespace)
+	t.Cleanup(func() { viper.Set("POD_NAMESPACE", podNamespace) })
+}
+
+// registerAdmissionObjectCleanup deletes the PipelineVersion key and the parent Pipeline named name on cleanup.
+func registerAdmissionObjectCleanup(t *testing.T, k8sClient ctrlclient.Client, key ctrlclient.ObjectKey, name string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		for _, obj := range []ctrlclient.Object{
+			&v2beta1.PipelineVersion{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}},
+			&v2beta1.Pipeline{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}},
+		} {
+			if err := k8sClient.Delete(ctx, obj); err != nil && !k8serrors.IsNotFound(err) {
+				t.Errorf("Failed to clean up %T %s: %v", obj, obj.GetName(), err)
+			}
+		}
+	})
+}
+
+func TestPipelineVersionWebhookIntegration(t *testing.T) {
+	skipUnlessWebhookIntegration(t)
 
 	config, err := util.GetKubernetesConfig()
 	require.NoError(t, err, "Expected no error to get the Kubernetes configuration")
@@ -209,33 +253,14 @@ func TestPipelineVersionWebhookIntegration(t *testing.T) {
 }
 
 func TestPipelineVersionAdmissionErrorsIntegration(t *testing.T) {
-	if os.Getenv("WEBHOOK_INTEGRATION") != "true" {
-		t.Skip("The WEBHOOK_INTEGRATION environment variable is not set to true")
-	}
-	config, err := util.GetKubernetesConfig()
-	require.NoError(t, err)
-	config.Timeout = 30 * time.Second
-	scheme := runtime.NewScheme()
-	require.NoError(t, v2beta1.AddToScheme(scheme))
+	skipUnlessWebhookIntegration(t)
+	config, scheme := kubeConfigAndScheme(t)
 	k8sClient, err := ctrlclient.NewWithWatch(config, ctrlclient.Options{Scheme: scheme})
 	require.NoError(t, err)
-	podNamespace := viper.Get("POD_NAMESPACE")
-	viper.Set("POD_NAMESPACE", "kubeflow")
-	t.Cleanup(func() { viper.Set("POD_NAMESPACE", podNamespace) })
+	setPodNamespaceForTest(t, "kubeflow")
 	name := "admission-errors-" + uuid.NewString()
 	key := ctrlclient.ObjectKey{Namespace: "kubeflow", Name: name + "-v1"}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		for _, obj := range []ctrlclient.Object{
-			&v2beta1.PipelineVersion{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}},
-			&v2beta1.Pipeline{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}},
-		} {
-			if err := k8sClient.Delete(ctx, obj); err != nil && !k8serrors.IsNotFound(err) {
-				t.Errorf("Failed to clean up %T %s: %v", obj, obj.GetName(), err)
-			}
-		}
-	})
+	registerAdmissionObjectCleanup(t, k8sClient, key, name)
 	// Delete the real parent after the store resolves it but before the version reaches admission.
 	// The error then comes from the deployed mutating webhook through the Kubernetes API server.
 	racingClient := interceptor.NewClient(k8sClient, interceptor.Funcs{
@@ -286,20 +311,12 @@ func TestPipelineVersionAdmissionErrorsIntegration(t *testing.T) {
 }
 
 func TestPipelineVersionSizeErrorsIntegration(t *testing.T) {
-	if os.Getenv("WEBHOOK_INTEGRATION") != "true" {
-		t.Skip("The WEBHOOK_INTEGRATION environment variable is not set to true")
-	}
-	config, err := util.GetKubernetesConfig()
-	require.NoError(t, err)
-	config.Timeout = 30 * time.Second
-	scheme := runtime.NewScheme()
-	require.NoError(t, v2beta1.AddToScheme(scheme))
+	skipUnlessWebhookIntegration(t)
+	config, scheme := kubeConfigAndScheme(t)
 	k8sClient, err := ctrlclient.New(config, ctrlclient.Options{Scheme: scheme})
 	require.NoError(t, err)
 	store := storage.NewPipelineStoreKubernetes(k8sClient, k8sClient)
-	podNamespace := viper.Get("POD_NAMESPACE")
-	viper.Set("POD_NAMESPACE", "kubeflow")
-	t.Cleanup(func() { viper.Set("POD_NAMESPACE", podNamespace) })
+	setPodNamespaceForTest(t, "kubeflow")
 
 	// These inputs exercise distinct rejections in the default kind cluster; they are not KFP size limits.
 	for _, testCase := range []struct {
@@ -314,18 +331,7 @@ func TestPipelineVersionSizeErrorsIntegration(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			name := "size-errors-" + uuid.NewString()
 			key := ctrlclient.ObjectKey{Namespace: "kubeflow", Name: name + "-v1"}
-			t.Cleanup(func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				for _, obj := range []ctrlclient.Object{
-					&v2beta1.PipelineVersion{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}},
-					&v2beta1.Pipeline{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}},
-				} {
-					if err := k8sClient.Delete(ctx, obj); err != nil && !k8serrors.IsNotFound(err) {
-						t.Errorf("Failed to clean up %T %s: %v", obj, obj.GetName(), err)
-					}
-				}
-			})
+			registerAdmissionObjectCleanup(t, k8sClient, key, name)
 			_, fixture := getSimplePipelineVersion()
 			spec, found, err := unstructured.NestedMap(fixture.Object, "spec", "pipelineSpec")
 			require.NoError(t, err)

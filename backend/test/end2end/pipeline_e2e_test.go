@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/experiment_model"
+	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/pipeline_model"
 	upload_params "github.com/kubeflow/pipelines/backend/api/v2/go_http_client/pipeline_upload_client/pipeline_upload_service"
 	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/pipeline_upload_model"
 	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/run_model"
@@ -256,12 +257,7 @@ var _ = Describe("Upload and Verify Pipeline Run >", Label(FullRegression), func
 			It(fmt.Sprintf("Upload %s pipeline", pipelineFile), func() {
 				testutil.CheckIfSkipping(pipelineFile)
 				pipelineFilePath := filepath.Join(testutil.GetPipelineFilesDir(), pipelineDir, pipelineFile)
-				logger.Log("Uploading pipeline file %s", pipelineFile)
-				uploadedPipeline, uploadErr := testutil.UploadPipeline(pipelineUploadClient, pipelineFilePath, &testContext.Pipeline.PipelineGeneratedName, nil)
-				Expect(uploadErr).To(BeNil(), "Failed to upload pipeline %s", pipelineFile)
-				testContext.Pipeline.CreatedPipelines = append(testContext.Pipeline.CreatedPipelines, uploadedPipeline)
-				logger.Log("Upload of pipeline file '%s' successful", pipelineFile)
-				uploadedPipelineVersion := testutil.GetLatestPipelineVersion(pipelineClient, &uploadedPipeline.PipelineID)
+				uploadedPipeline, uploadedPipelineVersion := uploadPipelineFileForRun(pipelineFile, pipelineFilePath, testContext)
 				pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(pipelineFilePath)
 				// Negative fixtures may intentionally use images that cannot be pulled.
 				createdRunID := e2e_utils.CreatePipelineRunAndWaitForItToFinish(runClient, nil, testContext, uploadedPipeline.PipelineID, uploadedPipeline.DisplayName, &uploadedPipelineVersion.PipelineVersionID, experimentID, pipelineRuntimeInputs, maxPipelineWaitTime)
@@ -306,15 +302,21 @@ var _ = Describe("Upload and Verify Pipeline Run >", Label(FullRegression), func
 	})
 })
 
-func validatePipelineRunSuccess(pipelineFile string, pipelineDir string, testContext *apitests.TestContext) string {
-	testutil.CheckIfSkipping(pipelineFile)
-	pipelineFilePath := filepath.Join(testutil.GetPipelineFilesDir(), pipelineDir, pipelineFile)
+// uploadPipelineFileForRun uploads a pipeline file, records it for cleanup and
+// returns the uploaded pipeline together with its latest version.
+func uploadPipelineFileForRun(pipelineFile string, pipelineFilePath string, testContext *apitests.TestContext) (*pipeline_upload_model.V2Pipeline, *pipeline_model.V2PipelineVersion) {
 	logger.Log("Uploading pipeline file %s", pipelineFile)
 	uploadedPipeline, uploadErr := testutil.UploadPipeline(pipelineUploadClient, pipelineFilePath, &testContext.Pipeline.PipelineGeneratedName, nil)
 	Expect(uploadErr).To(BeNil(), "Failed to upload pipeline %s", pipelineFile)
 	testContext.Pipeline.CreatedPipelines = append(testContext.Pipeline.CreatedPipelines, uploadedPipeline)
 	logger.Log("Upload of pipeline file '%s' successful", pipelineFile)
-	uploadedPipelineVersion := testutil.GetLatestPipelineVersion(pipelineClient, &uploadedPipeline.PipelineID)
+	return uploadedPipeline, testutil.GetLatestPipelineVersion(pipelineClient, &uploadedPipeline.PipelineID)
+}
+
+func validatePipelineRunSuccess(pipelineFile string, pipelineDir string, testContext *apitests.TestContext) string {
+	testutil.CheckIfSkipping(pipelineFile)
+	pipelineFilePath := filepath.Join(testutil.GetPipelineFilesDir(), pipelineDir, pipelineFile)
+	uploadedPipeline, uploadedPipelineVersion := uploadPipelineFileForRun(pipelineFile, pipelineFilePath, testContext)
 	pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(pipelineFilePath)
 	createdRunID := e2e_utils.CreatePipelineRunAndWaitForItToFinish(runClient, k8Client, testContext, uploadedPipeline.PipelineID, uploadedPipeline.DisplayName, &uploadedPipelineVersion.PipelineVersionID, experimentID, pipelineRuntimeInputs, maxPipelineWaitTime)
 	logger.Log("Deserializing expected compiled workflow file '%s' for the pipeline", pipelineFile)

@@ -268,28 +268,33 @@ func AreStringsSameWithoutOrder(s1, s2 string) bool {
 	return reflect.DeepEqual(r1, r2)
 }
 
+// expectEqualIfSet asserts that actual equals expected, but only when expected is set.
+func expectEqualIfSet[T any](actual, expected *T, msg string) {
+	if expected != nil {
+		gomega.Expect(actual).To(gomega.Equal(expected), msg)
+	}
+}
+
+// matchSeccompProfile asserts that actual matches the expected seccomp profile, if one is set.
+func matchSeccompProfile(actual *v1.SeccompProfile, expected *v1.SeccompProfile, msg string) {
+	if expected == nil {
+		return
+	}
+	gomega.Expect(actual).NotTo(gomega.BeNil(), msg)
+	gomega.Expect(actual.Type).To(gomega.Equal(expected.Type), msg)
+	gomega.Expect(actual.LocalhostProfile).To(gomega.Equal(expected.LocalhostProfile), msg)
+}
+
 func matchPodSecurityContext(actual *v1.PodSecurityContext, expected *v1.PodSecurityContext, msg string) {
 	if expected == nil {
 		return
 	}
 	gomega.Expect(actual).NotTo(gomega.BeNil(), msg)
-	if expected.RunAsUser != nil {
-		gomega.Expect(actual.RunAsUser).To(gomega.Equal(expected.RunAsUser), msg)
-	}
-	if expected.RunAsGroup != nil {
-		gomega.Expect(actual.RunAsGroup).To(gomega.Equal(expected.RunAsGroup), msg)
-	}
-	if expected.FSGroup != nil {
-		gomega.Expect(actual.FSGroup).To(gomega.Equal(expected.FSGroup), msg)
-	}
-	if expected.RunAsNonRoot != nil {
-		gomega.Expect(actual.RunAsNonRoot).To(gomega.Equal(expected.RunAsNonRoot), msg)
-	}
-	if expected.SeccompProfile != nil {
-		gomega.Expect(actual.SeccompProfile).NotTo(gomega.BeNil(), msg)
-		gomega.Expect(actual.SeccompProfile.Type).To(gomega.Equal(expected.SeccompProfile.Type), msg)
-		gomega.Expect(actual.SeccompProfile.LocalhostProfile).To(gomega.Equal(expected.SeccompProfile.LocalhostProfile), msg)
-	}
+	expectEqualIfSet(actual.RunAsUser, expected.RunAsUser, msg)
+	expectEqualIfSet(actual.RunAsGroup, expected.RunAsGroup, msg)
+	expectEqualIfSet(actual.FSGroup, expected.FSGroup, msg)
+	expectEqualIfSet(actual.RunAsNonRoot, expected.RunAsNonRoot, msg)
+	matchSeccompProfile(actual.SeccompProfile, expected.SeccompProfile, msg)
 }
 
 func matchContainerSecurityContext(actual *v1.SecurityContext, expected *v1.SecurityContext, msg string) {
@@ -297,32 +302,16 @@ func matchContainerSecurityContext(actual *v1.SecurityContext, expected *v1.Secu
 		return
 	}
 	gomega.Expect(actual).NotTo(gomega.BeNil(), msg)
-	if expected.AllowPrivilegeEscalation != nil {
-		gomega.Expect(actual.AllowPrivilegeEscalation).To(gomega.Equal(expected.AllowPrivilegeEscalation), msg)
-	}
-	if expected.Privileged != nil {
-		gomega.Expect(actual.Privileged).To(gomega.Equal(expected.Privileged), msg)
-	}
-	if expected.ReadOnlyRootFilesystem != nil {
-		gomega.Expect(actual.ReadOnlyRootFilesystem).To(gomega.Equal(expected.ReadOnlyRootFilesystem), msg)
-	}
-	if expected.RunAsNonRoot != nil {
-		gomega.Expect(actual.RunAsNonRoot).To(gomega.Equal(expected.RunAsNonRoot), msg)
-	}
-	if expected.RunAsUser != nil {
-		gomega.Expect(actual.RunAsUser).To(gomega.Equal(expected.RunAsUser), msg)
-	}
-	if expected.RunAsGroup != nil {
-		gomega.Expect(actual.RunAsGroup).To(gomega.Equal(expected.RunAsGroup), msg)
-	}
+	expectEqualIfSet(actual.AllowPrivilegeEscalation, expected.AllowPrivilegeEscalation, msg)
+	expectEqualIfSet(actual.Privileged, expected.Privileged, msg)
+	expectEqualIfSet(actual.ReadOnlyRootFilesystem, expected.ReadOnlyRootFilesystem, msg)
+	expectEqualIfSet(actual.RunAsNonRoot, expected.RunAsNonRoot, msg)
+	expectEqualIfSet(actual.RunAsUser, expected.RunAsUser, msg)
+	expectEqualIfSet(actual.RunAsGroup, expected.RunAsGroup, msg)
 	if expected.Capabilities != nil {
 		gomega.Expect(actual.Capabilities).NotTo(gomega.BeNil(), msg)
 		gomega.Expect(actual.Capabilities.Drop).To(gomega.Equal(expected.Capabilities.Drop), msg)
 		gomega.Expect(actual.Capabilities.Add).To(gomega.Equal(expected.Capabilities.Add), msg)
 	}
-	if expected.SeccompProfile != nil {
-		gomega.Expect(actual.SeccompProfile).NotTo(gomega.BeNil(), msg)
-		gomega.Expect(actual.SeccompProfile.Type).To(gomega.Equal(expected.SeccompProfile.Type), msg)
-		gomega.Expect(actual.SeccompProfile.LocalhostProfile).To(gomega.Equal(expected.SeccompProfile.LocalhostProfile), msg)
-	}
+	matchSeccompProfile(actual.SeccompProfile, expected.SeccompProfile, msg)
 }

@@ -135,31 +135,43 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 		return uploadPipeline(multiTaskPipelineDir, multiTaskPipelineFile)
 	}
 
+	succeededStates := []run_model.V2RuntimeState{run_model.V2RuntimeStateSUCCEEDED}
+	failedStates := []run_model.V2RuntimeState{run_model.V2RuntimeStateFAILED}
+	succeededOrFailedStates := []run_model.V2RuntimeState{
+		run_model.V2RuntimeStateSUCCEEDED,
+		run_model.V2RuntimeStateFAILED,
+	}
+
+	// startMLflowRun creates a run of the given pipeline with pluginsInput, waits
+	// until it reaches one of expectedStates, and returns the run ID and the
+	// refreshed run.
+	startMLflowRun := func(pipelineID, versionID, dir, file string, pluginsInput map[string]interface{}, expectedStates []run_model.V2RuntimeState) (string, *run_model.V2Run) {
+		pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(
+			filepath.Join(testutil.GetPipelineFilesDir(), dir, file),
+		)
+		createdRun := e2e_utils.CreatePipelineRunWithPluginsInput(
+			runClient, testContext, &pipelineID, &versionID, experimentID, pipelineRuntimeInputs, pluginsInput,
+		)
+		timeout := time.Duration(maxPipelineWaitTime)
+		testutil.WaitForRunToBeInState(runClient, &createdRun.RunID, expectedStates, &timeout)
+		return createdRun.RunID, testutil.GetPipelineRun(runClient, &createdRun.RunID)
+	}
+
+	// expectRunState asserts that the run has the expected state.
+	expectRunState := func(run *run_model.V2Run, expectedState run_model.V2RuntimeState, description string) {
+		Expect(run.State).NotTo(BeNil())
+		Expect(*run.State).To(Equal(expectedState), description)
+	}
+
 	// ################## TESTS ##################
 
 	Context("Single task pipeline with MLflow enabled >", Label(MLflowCore), func() {
 		It("Should populate plugins_output.mlflow with experiment_id, root_run_id, and state=PLUGIN_SUCCEEDED", func() {
 			pipelineID, versionID := uploadSingleTaskPipeline()
 			experimentName := fmt.Sprintf("mlflow-test-%s", randomName)
-			pluginsInput := e2e_utils.BuildMLflowPluginsInput(experimentName)
-			pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(
-				filepath.Join(testutil.GetPipelineFilesDir(), singleTaskPipelineDir, singleTaskPipelineFile),
-			)
-
-			createdRun := e2e_utils.CreatePipelineRunWithPluginsInput(
-				runClient, testContext, &pipelineID, &versionID, experimentID, pipelineRuntimeInputs, pluginsInput,
-			)
-
-			timeout := time.Duration(maxPipelineWaitTime)
-			testutil.WaitForRunToBeInState(runClient, &createdRun.RunID, []run_model.V2RuntimeState{
-				run_model.V2RuntimeStateSUCCEEDED,
-				run_model.V2RuntimeStateFAILED,
-			}, &timeout)
-
-			updatedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
-			Expect(updatedRun.State).NotTo(BeNil())
-			Expect(*updatedRun.State).To(Equal(run_model.V2RuntimeStateSUCCEEDED),
-				"Pipeline run should succeed")
+			_, updatedRun := startMLflowRun(pipelineID, versionID, singleTaskPipelineDir, singleTaskPipelineFile,
+				e2e_utils.BuildMLflowPluginsInput(experimentName), succeededOrFailedStates)
+			expectRunState(updatedRun, run_model.V2RuntimeStateSUCCEEDED, "Pipeline run should succeed")
 
 			// Verify KFP plugins_output
 			err := e2e_utils.VerifyPluginsOutput(updatedRun, run_model.V2PluginStatePLUGINSUCCEEDED)
@@ -193,21 +205,9 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 		It("Should have nested MLflow run(s) with FINISHED status", func() {
 			pipelineID, versionID := uploadSingleTaskPipeline()
 			experimentName := fmt.Sprintf("mlflow-nested-%s", randomName)
-			pluginsInput := e2e_utils.BuildMLflowPluginsInput(experimentName)
-			pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(
-				filepath.Join(testutil.GetPipelineFilesDir(), singleTaskPipelineDir, singleTaskPipelineFile),
-			)
+			_, updatedRun := startMLflowRun(pipelineID, versionID, singleTaskPipelineDir, singleTaskPipelineFile,
+				e2e_utils.BuildMLflowPluginsInput(experimentName), succeededStates)
 
-			createdRun := e2e_utils.CreatePipelineRunWithPluginsInput(
-				runClient, testContext, &pipelineID, &versionID, experimentID, pipelineRuntimeInputs, pluginsInput,
-			)
-
-			timeout := time.Duration(maxPipelineWaitTime)
-			testutil.WaitForRunToBeInState(runClient, &createdRun.RunID, []run_model.V2RuntimeState{
-				run_model.V2RuntimeStateSUCCEEDED,
-			}, &timeout)
-
-			updatedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
 			rootRunID, err := e2e_utils.GetPluginsOutputEntryValue(updatedRun, "root_run_id")
 			Expect(err).NotTo(HaveOccurred())
 			mlflowExperimentID, err := e2e_utils.GetPluginsOutputEntryValue(updatedRun, "experiment_id")
@@ -247,25 +247,9 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 		It("Should create one parent run and one nested run per task, all FINISHED", func() {
 			pipelineID, versionID := uploadMultiTaskPipeline()
 			experimentName := fmt.Sprintf("mlflow-multi-%s", randomName)
-			pluginsInput := e2e_utils.BuildMLflowPluginsInput(experimentName)
-			pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(
-				filepath.Join(testutil.GetPipelineFilesDir(), multiTaskPipelineDir, multiTaskPipelineFile),
-			)
-
-			createdRun := e2e_utils.CreatePipelineRunWithPluginsInput(
-				runClient, testContext, &pipelineID, &versionID, experimentID, pipelineRuntimeInputs, pluginsInput,
-			)
-
-			timeout := time.Duration(maxPipelineWaitTime)
-			testutil.WaitForRunToBeInState(runClient, &createdRun.RunID, []run_model.V2RuntimeState{
-				run_model.V2RuntimeStateSUCCEEDED,
-				run_model.V2RuntimeStateFAILED,
-			}, &timeout)
-
-			updatedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
-			Expect(updatedRun.State).NotTo(BeNil())
-			Expect(*updatedRun.State).To(Equal(run_model.V2RuntimeStateSUCCEEDED),
-				"Multi-task pipeline run should succeed")
+			_, updatedRun := startMLflowRun(pipelineID, versionID, multiTaskPipelineDir, multiTaskPipelineFile,
+				e2e_utils.BuildMLflowPluginsInput(experimentName), succeededOrFailedStates)
+			expectRunState(updatedRun, run_model.V2RuntimeStateSUCCEEDED, "Multi-task pipeline run should succeed")
 
 			// Verify KFP plugins_output
 			err := e2e_utils.VerifyPluginsOutput(updatedRun, run_model.V2PluginStatePLUGINSUCCEEDED)
@@ -332,24 +316,9 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 	Context("MLflow opt-out via disabled flag >", Label(MLflowCore), func() {
 		It("Should succeed with no MLflow output when plugins_input.mlflow.disabled=true", func() {
 			pipelineID, versionID := uploadSingleTaskPipeline()
-			pluginsInput := e2e_utils.BuildMLflowPluginsInputDisabled()
-			pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(
-				filepath.Join(testutil.GetPipelineFilesDir(), singleTaskPipelineDir, singleTaskPipelineFile),
-			)
-
-			createdRun := e2e_utils.CreatePipelineRunWithPluginsInput(
-				runClient, testContext, &pipelineID, &versionID, experimentID, pipelineRuntimeInputs, pluginsInput,
-			)
-
-			timeout := time.Duration(maxPipelineWaitTime)
-			testutil.WaitForRunToBeInState(runClient, &createdRun.RunID, []run_model.V2RuntimeState{
-				run_model.V2RuntimeStateSUCCEEDED,
-				run_model.V2RuntimeStateFAILED,
-			}, &timeout)
-
-			updatedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
-			Expect(updatedRun.State).NotTo(BeNil())
-			Expect(*updatedRun.State).To(Equal(run_model.V2RuntimeStateSUCCEEDED),
+			_, updatedRun := startMLflowRun(pipelineID, versionID, singleTaskPipelineDir, singleTaskPipelineFile,
+				e2e_utils.BuildMLflowPluginsInputDisabled(), succeededOrFailedStates)
+			expectRunState(updatedRun, run_model.V2RuntimeStateSUCCEEDED,
 				"Pipeline run should succeed when MLflow is disabled via plugins_input")
 
 			// No MLflow output should be present
@@ -367,25 +336,9 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 		It("Should create parent run with correct 2-level nesting hierarchy", func() {
 			pipelineID, versionID := uploadPipeline(parallelForPipelineDir, parallelForPipelineFile)
 			experimentName := fmt.Sprintf("mlflow-loop-%s", randomName)
-			pluginsInput := e2e_utils.BuildMLflowPluginsInput(experimentName)
-			pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(
-				filepath.Join(testutil.GetPipelineFilesDir(), parallelForPipelineDir, parallelForPipelineFile),
-			)
-
-			createdRun := e2e_utils.CreatePipelineRunWithPluginsInput(
-				runClient, testContext, &pipelineID, &versionID, experimentID, pipelineRuntimeInputs, pluginsInput,
-			)
-
-			timeout := time.Duration(maxPipelineWaitTime)
-			testutil.WaitForRunToBeInState(runClient, &createdRun.RunID, []run_model.V2RuntimeState{
-				run_model.V2RuntimeStateSUCCEEDED,
-				run_model.V2RuntimeStateFAILED,
-			}, &timeout)
-
-			updatedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
-			Expect(updatedRun.State).NotTo(BeNil())
-			Expect(*updatedRun.State).To(Equal(run_model.V2RuntimeStateSUCCEEDED),
-				"Parallel-for pipeline run should succeed")
+			_, updatedRun := startMLflowRun(pipelineID, versionID, parallelForPipelineDir, parallelForPipelineFile,
+				e2e_utils.BuildMLflowPluginsInput(experimentName), succeededOrFailedStates)
+			expectRunState(updatedRun, run_model.V2RuntimeStateSUCCEEDED, "Parallel-for pipeline run should succeed")
 
 			// Verify KFP plugins_output
 			err := e2e_utils.VerifyPluginsOutput(updatedRun, run_model.V2PluginStatePLUGINSUCCEEDED)
@@ -446,24 +399,9 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 		It("Should mark parent and nested MLflow runs as FAILED", func() {
 			pipelineID, versionID := uploadPipeline(failPipelineDir, failPipelineFile)
 			experimentName := fmt.Sprintf("mlflow-fail-%s", randomName)
-			pluginsInput := e2e_utils.BuildMLflowPluginsInput(experimentName)
-			pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(
-				filepath.Join(testutil.GetPipelineFilesDir(), failPipelineDir, failPipelineFile),
-			)
-
-			createdRun := e2e_utils.CreatePipelineRunWithPluginsInput(
-				runClient, testContext, &pipelineID, &versionID, experimentID, pipelineRuntimeInputs, pluginsInput,
-			)
-
-			timeout := time.Duration(maxPipelineWaitTime)
-			testutil.WaitForRunToBeInState(runClient, &createdRun.RunID, []run_model.V2RuntimeState{
-				run_model.V2RuntimeStateFAILED,
-			}, &timeout)
-
-			updatedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
-			Expect(updatedRun.State).NotTo(BeNil())
-			Expect(*updatedRun.State).To(Equal(run_model.V2RuntimeStateFAILED),
-				"Pipeline run should be FAILED")
+			_, updatedRun := startMLflowRun(pipelineID, versionID, failPipelineDir, failPipelineFile,
+				e2e_utils.BuildMLflowPluginsInput(experimentName), failedStates)
+			expectRunState(updatedRun, run_model.V2RuntimeStateFAILED, "Pipeline run should be FAILED")
 
 			// Verify MLflow plugins_output still records the run
 			err := e2e_utils.VerifyPluginsOutput(updatedRun, run_model.V2PluginStatePLUGINSUCCEEDED)
@@ -491,25 +429,12 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 		It("Should preserve the existing MLflow parent run metadata on retry", func() {
 			pipelineID, versionID := uploadPipeline(failPipelineDir, failPipelineFile)
 			experimentName := fmt.Sprintf("mlflow-retry-%s", randomName)
-			pluginsInput := e2e_utils.BuildMLflowPluginsInput(experimentName)
-			pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(
-				filepath.Join(testutil.GetPipelineFilesDir(), failPipelineDir, failPipelineFile),
-			)
 
 			// Create the run and wait for it to FAIL
-			createdRun := e2e_utils.CreatePipelineRunWithPluginsInput(
-				runClient, testContext, &pipelineID, &versionID, experimentID, pipelineRuntimeInputs, pluginsInput,
-			)
-
+			createdRunID, updatedRun := startMLflowRun(pipelineID, versionID, failPipelineDir, failPipelineFile,
+				e2e_utils.BuildMLflowPluginsInput(experimentName), failedStates)
+			expectRunState(updatedRun, run_model.V2RuntimeStateFAILED, "Pipeline run should initially be FAILED")
 			timeout := time.Duration(maxPipelineWaitTime)
-			testutil.WaitForRunToBeInState(runClient, &createdRun.RunID, []run_model.V2RuntimeState{
-				run_model.V2RuntimeStateFAILED,
-			}, &timeout)
-
-			updatedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
-			Expect(updatedRun.State).NotTo(BeNil())
-			Expect(*updatedRun.State).To(Equal(run_model.V2RuntimeStateFAILED),
-				"Pipeline run should initially be FAILED")
 
 			rootRunID, err := e2e_utils.GetPluginsOutputEntryValue(updatedRun, "root_run_id")
 			Expect(err).NotTo(HaveOccurred())
@@ -519,13 +444,13 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 			stateHistoryLengthBeforeRetry := len(updatedRun.StateHistory)
 
 			// Retry the run
-			e2e_utils.RetryPipelineRun(runClient, createdRun.RunID)
+			e2e_utils.RetryPipelineRun(runClient, createdRunID)
 
 			// ponytail: the terminal retry path is already covered by non-MLflow
 			// retry tests; here we only wait for the deterministic signal that the
 			// existing run re-entered RUNNING and kept the same MLflow parent run.
 			Eventually(func() bool {
-				retriedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
+				retriedRun := testutil.GetPipelineRun(runClient, &createdRunID)
 				if len(retriedRun.StateHistory) <= stateHistoryLengthBeforeRetry {
 					return false
 				}
@@ -538,7 +463,7 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 			}, timeout*time.Second, 5*time.Second).Should(BeTrue(),
 				"Retried pipeline run should record a RUNNING state after retry")
 
-			retriedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
+			retriedRun := testutil.GetPipelineRun(runClient, &createdRunID)
 			Expect(retriedRun.State).NotTo(BeNil())
 			Expect(len(retriedRun.StateHistory)).To(BeNumerically(">", stateHistoryLengthBeforeRetry))
 
@@ -556,9 +481,9 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 			Expect(retriedExperimentID).To(Equal(mlflowExperimentID),
 				"Retry should keep using the existing MLflow experiment")
 
-			retriedRun = testutil.GetPipelineRun(runClient, &createdRun.RunID)
+			retriedRun = testutil.GetPipelineRun(runClient, &createdRunID)
 			Eventually(func() bool {
-				retriedRun = testutil.GetPipelineRun(runClient, &createdRun.RunID)
+				retriedRun = testutil.GetPipelineRun(runClient, &createdRunID)
 				return runtimeStateAppearsAfter(retriedRun.StateHistory, stateHistoryLengthBeforeRetry, run_model.V2RuntimeStateFAILED)
 			}, timeout*time.Second, 5*time.Second).Should(BeTrue(),
 				"Retried pipeline run should record a FAILED state after retry")
@@ -572,21 +497,8 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 		It("Should create MLflow experiment with the user-specified name", func() {
 			pipelineID, versionID := uploadSingleTaskPipeline()
 			customExpName := fmt.Sprintf("custom-exp-%s", randomName)
-			pluginsInput := e2e_utils.BuildMLflowPluginsInput(customExpName)
-			pipelineRuntimeInputs := testutil.GetPipelineRunTimeInputs(
-				filepath.Join(testutil.GetPipelineFilesDir(), singleTaskPipelineDir, singleTaskPipelineFile),
-			)
-
-			createdRun := e2e_utils.CreatePipelineRunWithPluginsInput(
-				runClient, testContext, &pipelineID, &versionID, experimentID, pipelineRuntimeInputs, pluginsInput,
-			)
-
-			timeout := time.Duration(maxPipelineWaitTime)
-			testutil.WaitForRunToBeInState(runClient, &createdRun.RunID, []run_model.V2RuntimeState{
-				run_model.V2RuntimeStateSUCCEEDED,
-			}, &timeout)
-
-			updatedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
+			_, updatedRun := startMLflowRun(pipelineID, versionID, singleTaskPipelineDir, singleTaskPipelineFile,
+				e2e_utils.BuildMLflowPluginsInput(customExpName), succeededStates)
 			mlflowExperimentID, err := e2e_utils.GetPluginsOutputEntryValue(updatedRun, "experiment_id")
 			Expect(err).NotTo(HaveOccurred())
 
