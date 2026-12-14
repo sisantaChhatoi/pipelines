@@ -64,28 +64,15 @@ func TestRetryRun_UsesSelectedPipelineProvenance(t *testing.T) {
 		{name: "genuine pinned V2 workflow can retry", v2: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			configureWorkflowIdentityAuditTest(t, true)
-			store, manager, experiment := initWithExperimentAndUnauthorizedSAR(t)
+			store, manager, experiment := initWorkflowIdentityAuditManager(t)
 			defer store.Close()
 			ctx := multiUserContext()
-			workflow := testWorkflowWithoutStatus()
-			workflow.Spec.Templates[0].Inputs.Parameters = []workflowapi.Parameter{{
-				Name:    "pod-spec-patch",
-				Default: workflowapi.AnyStringPtr(`{"serviceAccountName":"nested-sa"}`),
-			}}
-			workflow.Spec.Templates[0].PodSpecPatch = "{{inputs.parameters.pod-spec-patch}}"
-			if test.literal {
-				workflow.Spec.Templates[0].PodSpecPatch = `{"serviceAccountName":"pipeline-runner"}`
-			}
+			workflow := newProvenancePatchWorkflow(test.literal)
 			selectedManifest := workflow.ToStringForStore()
 			if test.v2 {
 				selectedManifest = v2SpecHelloWorld
 			}
-			pipeline, err := manager.CreatePipeline(createPipeline("raw-v1", "", experiment.Namespace))
-			require.NoError(t, err)
-			version, err := manager.CreatePipelineVersion(createPipelineVersion(
-				pipeline.UUID, "selected-version", "", "", v2SpecHelloWorld, "", experiment.Namespace))
-			require.NoError(t, err)
+			pipeline, version := createV2PipelineVersion(t, manager, "raw-v1", experiment.Namespace)
 
 			run, err := manager.CreateRun(ctx, &model.Run{
 				DisplayName:  "raw-v1-run",

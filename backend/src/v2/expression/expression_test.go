@@ -93,23 +93,33 @@ func TestSelect(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := expr.Select(test.input, test.expression)
-			if test.err != "" {
-				if err == nil {
-					t.Fatalf("got {%+v}, but expected to fail with %q, but ", got, test.err)
-				}
-				if !strings.Contains(err.Error(), test.err) {
-					t.Fatalf("failed with %q, but does not contain %q", err.Error(), test.err)
-				}
+			if checkExpectedError(t, got, err, test.err) {
 				return
-			}
-			if err != nil {
-				t.Fatal(err)
 			}
 			if !proto.Equal(test.output, got) {
 				t.Errorf("got:{%+v}\ndiff: %s", got, cmp.Diff(test.output, got, protocmp.Transform()))
 			}
 		})
 	}
+}
+
+// checkExpectedError reports whether the test case expected an error. It fails
+// the test when err does not match wantErr, or when err is unexpected.
+func checkExpectedError(t *testing.T, got interface{}, err error, wantErr string) bool {
+	t.Helper()
+	if wantErr != "" {
+		if err == nil {
+			t.Fatalf("got {%+v}, but expected to fail with %q, but ", got, wantErr)
+		}
+		if !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("failed with %q, but does not contain %q", err.Error(), wantErr)
+		}
+		return true
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return false
 }
 
 func TestCondition(t *testing.T) {
@@ -181,17 +191,8 @@ func TestCondition(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := expr.Condition(test.input, test.condition)
-			if test.err != "" {
-				if err == nil {
-					t.Fatalf("got {%+v}, but expected to fail with %q, but ", got, test.err)
-				}
-				if !strings.Contains(err.Error(), test.err) {
-					t.Fatalf("failed with %q, but does not contain %q", err.Error(), test.err)
-				}
+			if checkExpectedError(t, got, err, test.err) {
 				return
-			}
-			if err != nil {
-				t.Fatal(err)
 			}
 			if test.output != got {
 				t.Errorf("expected %v, but got %v", test.output, got)

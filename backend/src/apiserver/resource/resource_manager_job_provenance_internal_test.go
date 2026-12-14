@@ -46,33 +46,18 @@ func TestChangeJobMode_UsesSelectedPipelineProvenance(t *testing.T) {
 		{name: "invalid pipeline field is not compiler provenance", pipelineOnly: true, invalidSource: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			configureWorkflowIdentityAuditTest(t, true)
-			store, manager, experiment := initWithExperimentAndUnauthorizedSAR(t)
+			store, manager, experiment := initWorkflowIdentityAuditManager(t)
 			defer store.Close()
 			ctx := multiUserContext()
-			workflow := testWorkflowWithoutStatus()
-			workflow.Spec.Templates[0].Inputs.Parameters = []workflowapi.Parameter{{
-				Name: "pod-spec-patch", Default: workflowapi.AnyStringPtr(`{"serviceAccountName":"nested-sa"}`),
-			}}
-			workflow.Spec.Templates[0].PodSpecPatch = "{{inputs.parameters.pod-spec-patch}}"
-			if test.literal {
-				workflow.Spec.Templates[0].PodSpecPatch = `{"serviceAccountName":"pipeline-runner"}`
-			}
+			workflow := newProvenancePatchWorkflow(test.literal)
 			manifest := workflow.ToStringForStore()
 			if test.v2 {
 				manifest = v2SpecHelloWorld
 			}
-			pipelineSpec := model.PipelineSpec{
-				PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
-				Parameters:           `[{"name":"param1","value":"world"}]`,
-				RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`},
-			}
+			pipelineSpec := helloWorldPipelineSpec()
+			pipelineSpec.Parameters = `[{"name":"param1","value":"world"}]`
 			if test.pinned {
-				pipeline, err := manager.CreatePipeline(createPipeline("job-source", "", experiment.Namespace))
-				require.NoError(t, err)
-				version, err := manager.CreatePipelineVersion(createPipelineVersion(
-					pipeline.UUID, "selected-version", "", "", v2SpecHelloWorld, "", experiment.Namespace))
-				require.NoError(t, err)
+				_, version := createV2PipelineVersion(t, manager, "job-source", experiment.Namespace)
 				pipelineSpec.PipelineVersionId = version.UUID
 			}
 			job, err := manager.CreateJob(ctx, &model.Job{
@@ -166,6 +151,34 @@ func TestChangeJobMode_UsesSelectedPipelineProvenance(t *testing.T) {
 			}
 		})
 	}
+}
+
+// newProvenancePatchWorkflow returns a workflow whose template patch is read
+// from an input parameter that defaults to a nested service account. When
+// literal is set, the template carries a literal main-account patch instead.
+func newProvenancePatchWorkflow(literal bool) *util.Workflow {
+	workflow := testWorkflowWithoutStatus()
+	workflow.Spec.Templates[0].Inputs.Parameters = []workflowapi.Parameter{{
+		Name:    "pod-spec-patch",
+		Default: workflowapi.AnyStringPtr(`{"serviceAccountName":"nested-sa"}`),
+	}}
+	workflow.Spec.Templates[0].PodSpecPatch = "{{inputs.parameters.pod-spec-patch}}"
+	if literal {
+		workflow.Spec.Templates[0].PodSpecPatch = `{"serviceAccountName":"pipeline-runner"}`
+	}
+	return workflow
+}
+
+// createV2PipelineVersion creates a pipeline and a "selected-version" V2
+// hello-world version in namespace.
+func createV2PipelineVersion(t *testing.T, manager *ResourceManager, pipelineName, namespace string) (*model.Pipeline, *model.PipelineVersion) {
+	t.Helper()
+	pipeline, err := manager.CreatePipeline(createPipeline(pipelineName, "", namespace))
+	require.NoError(t, err)
+	version, err := manager.CreatePipelineVersion(createPipelineVersion(
+		pipeline.UUID, "selected-version", "", "", v2SpecHelloWorld, "", namespace))
+	require.NoError(t, err)
+	return pipeline, version
 }
 
 // Historical schedules can retain compiled workflows even though new multi-user

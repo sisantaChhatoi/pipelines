@@ -91,13 +91,50 @@ func transferTestArchive(t *testing.T) []byte {
 	require.NoError(t, err)
 	return archive
 }
+
+// transferTestSetViper sets a viper key for the test and restores its previous value on cleanup.
+func transferTestSetViper(t *testing.T, key string, value any) {
+	t.Helper()
+	old := viper.Get(key)
+	viper.Set(key, value)
+	t.Cleanup(func() { viper.Set(key, old) })
+}
+
+// transferTestBundle decodes an export archive into its namespace bundle.
+func transferTestBundle(t *testing.T, data []byte) history.NamespaceBundle {
+	t.Helper()
+	var b history.NamespaceBundle
+	require.NoError(t, json.Unmarshal(data, &b))
+	return b
+}
+
+// importTransferredSchedule imports b into a fresh manager and returns the single job it created
+// along with that job's ScheduledWorkflow.
+func importTransferredSchedule(t *testing.T, b history.NamespaceBundle) (*ResourceManager, model.Job, *scheduledworkflow.ScheduledWorkflow) {
+	t.Helper()
+	data, err := json.Marshal(b)
+	require.NoError(t, err)
+	r, cs := transferTestManager(t)
+	_, err = r.ImportTransfer(context.Background(), "team", data, transfer.ImportOptions{})
+	require.NoError(t, err)
+	db, err := r.transferDB()
+	require.NoError(t, err)
+	var job model.Job
+	require.NoError(t, db.Take(&job).Error)
+	return r, job, getTransferTestSchedule(t, cs, job)
+}
+
+// getTransferTestSchedule fetches the ScheduledWorkflow backing job from the team namespace.
+func getTransferTestSchedule(t *testing.T, cs *swffake.Clientset, job model.Job) *scheduledworkflow.ScheduledWorkflow {
+	t.Helper()
+	swf, err := cs.ScheduledworkflowV1beta1().ScheduledWorkflows("team").Get(context.Background(), job.K8SName, metav1.GetOptions{})
+	require.NoError(t, err)
+	return swf
+}
+
 func TestTransferScheduleLifecycleAndCatalog(t *testing.T) {
-	pod := viper.Get("POD_NAMESPACE")
-	viper.Set("POD_NAMESPACE", "team")
-	t.Cleanup(func() { viper.Set("POD_NAMESPACE", pod) })
-	old := viper.Get("MULTIUSER")
-	viper.Set("MULTIUSER", false)
-	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
+	transferTestSetViper(t, "POD_NAMESPACE", "team")
+	transferTestSetViper(t, "MULTIUSER", false)
 	for _, kubernetes := range []bool{false, true} {
 		t.Run(fmt.Sprint("kubernetes=", kubernetes), func(t *testing.T) {
 			ctx := context.Background()
@@ -134,8 +171,7 @@ func TestTransferScheduleLifecycleAndCatalog(t *testing.T) {
 			require.NoError(t, db.Find(&jobs).Error)
 			require.Len(t, jobs, 1)
 			job := jobs[0]
-			swf, err := cs.ScheduledworkflowV1beta1().ScheduledWorkflows("team").Get(ctx, job.K8SName, metav1.GetOptions{})
-			require.NoError(t, err)
+			swf := getTransferTestSchedule(t, cs, job)
 			require.Equal(t, job.UUID, string(swf.UID))
 			require.False(t, swf.Spec.Enabled)
 			require.True(t, *swf.Spec.NoCatchup)
@@ -144,15 +180,13 @@ func TestTransferScheduleLifecycleAndCatalog(t *testing.T) {
 			require.Equal(t, job.PipelineVersionId, swf.Spec.PipelineVersionId)
 			require.Equal(t, "v1", swf.Spec.PipelineVersionName)
 			require.NoError(t, r.ChangeJobMode(ctx, job.UUID, true))
-			swf, err = cs.ScheduledworkflowV1beta1().ScheduledWorkflows("team").Get(ctx, job.K8SName, metav1.GetOptions{})
-			require.NoError(t, err)
+			swf = getTransferTestSchedule(t, cs, job)
 			require.True(t, swf.Spec.Enabled)
 			repeat, err := r.ImportTransfer(ctx, "team", archive, transfer.ImportOptions{})
 			require.NoError(t, err)
 			require.Zero(t, repeat.Imported)
 			require.Equal(t, summary.Imported, repeat.Skipped)
-			swf, err = cs.ScheduledworkflowV1beta1().ScheduledWorkflows("team").Get(ctx, job.K8SName, metav1.GetOptions{})
-			require.NoError(t, err)
+			swf = getTransferTestSchedule(t, cs, job)
 			require.True(t, swf.Spec.Enabled, "repeat import must preserve a user-enabled schedule")
 			if kubernetes {
 				v, err := r.pipelineStore.GetDefaultPipelineVersion(job.PipelineId)
@@ -164,15 +198,9 @@ func TestTransferScheduleLifecycleAndCatalog(t *testing.T) {
 	}
 }
 func TestTransferRejectsTamperedOwnershipBeforeStaging(t *testing.T) {
-	pod := viper.Get("POD_NAMESPACE")
-	viper.Set("POD_NAMESPACE", "team")
-	t.Cleanup(func() { viper.Set("POD_NAMESPACE", pod) })
-	old := viper.Get("MULTIUSER")
-	viper.Set("MULTIUSER", false)
-	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
-	archive := transferTestArchive(t)
-	var b history.NamespaceBundle
-	require.NoError(t, json.Unmarshal(archive, &b))
+	transferTestSetViper(t, "POD_NAMESPACE", "team")
+	transferTestSetViper(t, "MULTIUSER", false)
+	b := transferTestBundle(t, transferTestArchive(t))
 	b.RuntimeNamespace = "other"
 	b.Schedules[0].Namespace = "other"
 	raw, err := json.Marshal(b)
@@ -186,9 +214,7 @@ func TestTransferRejectsTamperedOwnershipBeforeStaging(t *testing.T) {
 }
 
 func TestTransferDeletedCatalogAndCrossNamespaceReferences(t *testing.T) {
-	old := viper.Get("MULTIUSER")
-	viper.Set("MULTIUSER", false)
-	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
+	transferTestSetViper(t, "MULTIUSER", false)
 	r, _ := transferTestManager(t)
 	db, err := r.transferDB()
 	require.NoError(t, err)
@@ -196,8 +222,7 @@ func TestTransferDeletedCatalogAndCrossNamespaceReferences(t *testing.T) {
 	require.NoError(t, db.Create(&model.Run{UUID: "history", Namespace: "team", ExperimentId: "exp", PipelineSpec: model.PipelineSpec{PipelineId: "missing", PipelineSpecManifest: model.LargeText(v2SpecHelloWorld)}, RunDetails: model.RunDetails{FinishedAtInSec: 10, State: model.RuntimeStateSucceeded}}).Error)
 	data, err := r.ExportTransfer(context.Background(), "team", transfer.ExportOptions{})
 	require.NoError(t, err)
-	var b history.NamespaceBundle
-	require.NoError(t, json.Unmarshal(data, &b))
+	b := transferTestBundle(t, data)
 	require.Len(t, b.Entries, 1)
 	require.Empty(t, b.Entries[0].Run.PipelineId)
 	require.NotEmpty(t, b.Entries[0].Run.PipelineSpecManifest)
@@ -207,26 +232,12 @@ func TestTransferDeletedCatalogAndCrossNamespaceReferences(t *testing.T) {
 }
 
 func TestTransferInlineOnlyScheduleRetainsExecutableWorkflow(t *testing.T) {
-	old := viper.Get("MULTIUSER")
-	viper.Set("MULTIUSER", false)
-	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
-	data := transferTestArchive(t)
-	var b history.NamespaceBundle
-	require.NoError(t, json.Unmarshal(data, &b))
+	transferTestSetViper(t, "MULTIUSER", false)
+	b := transferTestBundle(t, transferTestArchive(t))
 	b.Schedules[0].PipelineId = ""
 	b.Schedules[0].PipelineVersionId = ""
 	b.Schedules[0].PipelineSpecManifest = model.LargeText(v2SpecHelloWorld)
-	data, err := json.Marshal(b)
-	require.NoError(t, err)
-	r, cs := transferTestManager(t)
-	_, err = r.ImportTransfer(context.Background(), "team", data, transfer.ImportOptions{})
-	require.NoError(t, err)
-	db, err := r.transferDB()
-	require.NoError(t, err)
-	var job model.Job
-	require.NoError(t, db.Take(&job).Error)
-	swf, err := cs.ScheduledworkflowV1beta1().ScheduledWorkflows("team").Get(context.Background(), job.K8SName, metav1.GetOptions{})
-	require.NoError(t, err)
+	r, job, swf := importTransferredSchedule(t, b)
 	require.NotNil(t, swf.Spec.Workflow.Spec)
 	require.False(t, swf.Spec.Enabled)
 	require.NoError(t, r.ChangeJobMode(context.Background(), job.UUID, true))
@@ -234,9 +245,7 @@ func TestTransferInlineOnlyScheduleRetainsExecutableWorkflow(t *testing.T) {
 
 func TestTransferResumesScheduleStagedWithoutPipelineNames(t *testing.T) {
 	proxy.InitializeConfigWithEmptyForTests()
-	old := viper.Get("MULTIUSER")
-	viper.Set("MULTIUSER", false)
-	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
+	transferTestSetViper(t, "MULTIUSER", false)
 	ctx := context.Background()
 	archive := transferTestArchive(t)
 	r, cs := transferTestManager(t)
@@ -275,24 +284,10 @@ func TestTransferResumesScheduleStagedWithoutPipelineNames(t *testing.T) {
 
 func TestTransferLatestVersionScheduleRecordsPipelineNameOnly(t *testing.T) {
 	proxy.InitializeConfigWithEmptyForTests()
-	old := viper.Get("MULTIUSER")
-	viper.Set("MULTIUSER", false)
-	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
-	data := transferTestArchive(t)
-	var b history.NamespaceBundle
-	require.NoError(t, json.Unmarshal(data, &b))
+	transferTestSetViper(t, "MULTIUSER", false)
+	b := transferTestBundle(t, transferTestArchive(t))
 	b.Schedules[0].PipelineVersionId = ""
-	data, err := json.Marshal(b)
-	require.NoError(t, err)
-	r, cs := transferTestManager(t)
-	_, err = r.ImportTransfer(context.Background(), "team", data, transfer.ImportOptions{})
-	require.NoError(t, err)
-	db, err := r.transferDB()
-	require.NoError(t, err)
-	var job model.Job
-	require.NoError(t, db.Take(&job).Error)
-	swf, err := cs.ScheduledworkflowV1beta1().ScheduledWorkflows("team").Get(context.Background(), job.K8SName, metav1.GetOptions{})
-	require.NoError(t, err)
+	_, _, swf := importTransferredSchedule(t, b)
 	require.Equal(t, "training", swf.Spec.PipelineName)
 	require.Empty(t, swf.Spec.PipelineVersionId)
 	require.Empty(t, swf.Spec.PipelineVersionName)

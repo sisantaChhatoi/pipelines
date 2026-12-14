@@ -50,6 +50,32 @@ func configureWorkflowIdentityAuditTest(t *testing.T, audit bool) {
 	})
 }
 
+// initWorkflowIdentityAuditManager enables audit-mode workflow identity and
+// starts a fake manager whose subject access review client denies access.
+func initWorkflowIdentityAuditManager(t *testing.T) (*FakeClientManager, *ResourceManager, *model.Experiment) {
+	t.Helper()
+	configureWorkflowIdentityAuditTest(t, true)
+	return initWithExperimentAndUnauthorizedSAR(t)
+}
+
+// newMainAndNestedSAWorkflow returns a workflow whose main account is the
+// default pipeline runner and whose template runs as the nested account.
+func newMainAndNestedSAWorkflow() *util.Workflow {
+	workflow := util.NewWorkflow(testWorkflow.DeepCopy())
+	workflow.Spec.ServiceAccountName = common.DefaultPipelineRunnerServiceAccount
+	workflow.Spec.Templates[0].ServiceAccountName = "nested-sa"
+	return workflow
+}
+
+// helloWorldPipelineSpec returns a V2 hello-world pipeline spec with the
+// standard runtime parameters.
+func helloWorldPipelineSpec() model.PipelineSpec {
+	return model.PipelineSpec{
+		PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+		RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`},
+	}
+}
+
 // These tests must remain sequential: glog, stderr and Viper are process-global.
 func captureServiceAccountAuditLogs(t *testing.T, action func()) string {
 	t.Helper()
@@ -102,9 +128,7 @@ func TestWorkflowServiceAccountAuditChecks(t *testing.T) {
 					configureWorkflowIdentityAuditTest(t, audit)
 					store, manager, _ := initWithExperimentAndUnauthorizedSAR(t)
 					defer store.Close()
-					workflow := util.NewWorkflow(testWorkflow.DeepCopy())
-					workflow.Spec.ServiceAccountName = common.DefaultPipelineRunnerServiceAccount
-					workflow.Spec.Templates[0].ServiceAccountName = "nested-sa"
+					workflow := newMainAndNestedSAWorkflow()
 					workflow.Spec.TemplateDefaults = &workflowapi.Template{ServiceAccountName: "another-sa"}
 					if test.modify != nil {
 						test.modify(workflow, manager)
@@ -162,13 +186,9 @@ func TestWorkflowServiceAccountAuditFreshWorkflows(t *testing.T) {
 			name = "external reference"
 		}
 		t.Run(name, func(t *testing.T) {
-			configureWorkflowIdentityAuditTest(t, true)
-			store, manager, experiment := initWithExperimentAndUnauthorizedSAR(t)
+			store, manager, experiment := initWorkflowIdentityAuditManager(t)
 			defer store.Close()
-			pipelineSpec := model.PipelineSpec{
-				PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
-				RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`},
-			}
+			pipelineSpec := helloWorldPipelineSpec()
 			if externalReference {
 				viper.Set(common.CompiledPipelineSpecPatch, `{"workflowTemplateRef":{"name":"external"}}`)
 				t.Cleanup(func() { viper.Set(common.CompiledPipelineSpecPatch, "") })
@@ -216,8 +236,7 @@ func TestWorkflowServiceAccountAuditEnforcesImplicitMainAccount(t *testing.T) {
 func TestWorkflowServiceAccountAuditCreateRunAndJob(t *testing.T) {
 	for _, kind := range []string{"run", "dynamic run", "job", "job with plugins", "latest job"} {
 		t.Run(kind, func(t *testing.T) {
-			configureWorkflowIdentityAuditTest(t, true)
-			store, manager, experiment := initWithExperimentAndUnauthorizedSAR(t)
+			store, manager, experiment := initWorkflowIdentityAuditManager(t)
 			defer store.Close()
 			pipelineSpec := pipelineSpecWithTemplateServiceAccount(t, "nested-sa")
 			if kind == "dynamic run" {
@@ -269,8 +288,7 @@ func TestWorkflowServiceAccountAuditPluginMutation(t *testing.T) {
 			name = "main account"
 		}
 		t.Run(name, func(t *testing.T) {
-			configureWorkflowIdentityAuditTest(t, true)
-			store, manager, experiment := initWithExperimentAndUnauthorizedSAR(t)
+			store, manager, experiment := initWorkflowIdentityAuditManager(t)
 			defer store.Close()
 			dispatcher := &auditTemplateMutatingDispatcher{serviceAccountMutatingDispatcher{output: mlflow.SuccessfulPluginOutput("exp", "experiment", "parent", "https://mlflow.example/runs/parent")}}
 			manager.pluginDispatcher = dispatcher
@@ -280,7 +298,7 @@ func TestWorkflowServiceAccountAuditPluginMutation(t *testing.T) {
 			logs := captureServiceAccountAuditLogs(t, func() {
 				_, err := manager.CreateRun(multiUserContext(), &model.Run{
 					DisplayName: "audit", ExperimentId: experiment.UUID,
-					PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+					PipelineSpec: helloWorldPipelineSpec(),
 				})
 				if mainAccount {
 					require.Error(t, err)
@@ -325,8 +343,7 @@ func TestWorkflowServiceAccountAuditRetryAndEnable(t *testing.T) {
 		assert.Equal(t, model.RuntimeStateRunning, after.State)
 	})
 	t.Run("enable", func(t *testing.T) {
-		configureWorkflowIdentityAuditTest(t, true)
-		store, manager, experiment := initWithExperimentAndUnauthorizedSAR(t)
+		store, manager, experiment := initWorkflowIdentityAuditManager(t)
 		defer store.Close()
 		job, err := manager.CreateJob(multiUserContext(), &model.Job{
 			DisplayName: "audit", Enabled: false, ExperimentId: experiment.UUID,
@@ -368,9 +385,7 @@ func TestWorkflowIdentityAuditFailsClosed(t *testing.T) {
 				store, manager, _ := initWithExperimentAndUnauthorizedSAR(t)
 				defer store.Close()
 				manager.subjectAccessReviewClient = test.sar
-				workflow := util.NewWorkflow(testWorkflow.DeepCopy())
-				workflow.Spec.ServiceAccountName = common.DefaultPipelineRunnerServiceAccount
-				workflow.Spec.Templates[0].ServiceAccountName = "nested-sa"
+				workflow := newMainAndNestedSAWorkflow()
 				require.Error(t, manager.authorizeExecutionServiceAccounts(test.ctx, workflow, false, "ns1", "create_run"))
 			})
 		}
